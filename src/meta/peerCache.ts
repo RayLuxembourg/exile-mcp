@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Character } from "../character/model.js";
-import { isSkillGem, isSocketableAugment } from "../character/ninja.js";
+import { isSkillGem, isSocketableAugment, resolveNinjaClassIds } from "../character/ninja.js";
 import type { IndexedBuildEntry } from "../data/builds.js";
 import { extractBuildDps } from "../pob/parser.js";
 import { resolveTreePack } from "../pob/tree.js";
@@ -336,7 +336,8 @@ export function queryCachedPeers(filter: PeerCacheQuery = {}): CachedPeer[] {
         const ascText = `${p.className ?? ""} ${(p.ascendancy ?? []).join(" ")}`.toLowerCase();
         if (!ascText.includes(wantAsc)) return false;
       } else if (wantClass) {
-        const clsText = `${p.className ?? ""} ${(p.ascendancy ?? []).join(" ")}`.toLowerCase();
+        const base = resolveNinjaClassIds(p.className ?? "", p.ascendancy?.[0] ?? "").className;
+        const clsText = `${p.className ?? ""} ${base} ${(p.ascendancy ?? []).join(" ")}`.toLowerCase();
         if (!clsText.includes(wantClass)) return false;
       }
       if (wantSkill) {

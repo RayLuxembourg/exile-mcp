@@ -18,7 +18,6 @@ Requirements:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -80,9 +79,10 @@ def looks_like_poe2_item(text: str) -> bool:
     if len(lines) < 3:
         return False
     first_label = _extract_label(lines[0])
-    if not first_label or first_label not in LOCALIZED_ITEM_CLASS_LABELS:
+    # Some copies start at "Rarity:" with no "Item Class:" line above it.
+    if first_label not in LOCALIZED_ITEM_CLASS_LABELS and first_label not in LOCALIZED_RARITY_LABELS:
         return False
-    has_rarity = any((_extract_label(line) in LOCALIZED_RARITY_LABELS) for line in lines[1:6])
+    has_rarity = any((_extract_label(line) in LOCALIZED_RARITY_LABELS) for line in lines[:6])
     has_sep = any(line.startswith("--------") for line in lines[1:])
     return has_rarity and has_sep
 
@@ -109,11 +109,11 @@ def read_windows_clipboard() -> str | None:
     kernel32.GlobalUnlock.restype = wintypes.BOOL
 
     if not user32.OpenClipboard(None):
-        return None
+        return None  # held by another program (the game is still writing it): the caller retries
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
-            return None
+            return ""  # an image or file was copied
         ptr = kernel32.GlobalLock(handle)
         if not ptr:
             return None
@@ -123,6 +123,14 @@ def read_windows_clipboard() -> str | None:
             kernel32.GlobalUnlock(handle)
     finally:
         user32.CloseClipboard()
+
+
+def _clipboard_sequence_number() -> int:
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+
+    return int(ctypes.windll.user32.GetClipboardSequenceNumber())
 
 
 def _build_headers(auth_token: str | None) -> dict[str, str]:
@@ -270,134 +278,30 @@ def clipboard_poll_loop(
     base_url: str,
     stop_event: threading.Event,
     *,
-    interval_sec: float = 0.35,
+    interval_sec: float = 0.2,
     on_item: object | None = None,
     forward_kwargs: dict[str, object] | None = None,
 ) -> None:
-    last_hash: str | None = None
     kwargs = forward_kwargs or {}
+    last_sequence: int | None = None
     while not stop_event.is_set():
         try:
-            text = read_windows_clipboard()
-            if text and looks_like_poe2_item(text):
-                digest = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
-                if digest != last_hash:
-                    last_hash = digest
-                    post_item_to_server(base_url, text, **kwargs)  # type: ignore[arg-type]
+            # The sequence number changes on every copy, so re-copying the same item re-prices it,
+            # and the clipboard is only opened when something was actually copied.
+            sequence = _clipboard_sequence_number()
+            if sequence != last_sequence:
+                text = read_windows_clipboard()
+                if text is not None:
+                    last_sequence = sequence
+                if text and looks_like_poe2_item(text):
+                    threading.Thread(
+                        target=post_item_to_server, args=(base_url, text), kwargs=kwargs, daemon=True
+                    ).start()
                     if callable(on_item):
                         on_item()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Clipboard watcher: {exc}", file=sys.stderr)
         stop_event.wait(interval_sec)
-
-
-def clipboard_event_loop_windows(
-    base_url: str,
-    stop_event: threading.Event,
-    *,
-    on_item: object | None = None,
-    forward_kwargs: dict[str, object] | None = None,
-) -> None:
-    """
-    Event-driven Win32 WM_CLIPBOARDUPDATE listener using a message-only window.
-    Falls back automatically to polling if AddClipboardFormatListener cannot be registered.
-    """
-    if sys.platform != "win32":
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    WM_CLIPBOARDUPDATE = 0x031D
-    WM_DESTROY = 0x0002
-    PM_REMOVE = 0x0001
-    HWND_MESSAGE = wintypes.HWND(-3)
-
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-    WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-    last_hash: list[str | None] = [None]
-    kwargs = forward_kwargs or {}
-
-    def handle_update() -> None:
-        text = read_windows_clipboard()
-        if not text or not looks_like_poe2_item(text):
-            return
-        digest = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
-        if digest == last_hash[0]:
-            return
-        last_hash[0] = digest
-        threading.Thread(
-            target=post_item_to_server,
-            args=(base_url, text),
-            kwargs=kwargs,
-            daemon=True,
-        ).start()
-        if callable(on_item):
-            on_item()
-
-    def wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-        if msg == WM_CLIPBOARDUPDATE:
-            try:
-                handle_update()
-            except Exception:
-                pass
-            return 0
-        if msg == WM_DESTROY:
-            user32.PostQuitMessage(0)
-            return 0
-        return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
-
-    proc_ref = WNDPROC(wnd_proc)
-    class_name = f"ExileMcpClipboardWatcher_{os.getpid()}"
-    hinst = kernel32.GetModuleHandleW(None)
-
-    class WNDCLASSEXW(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wintypes.UINT),
-            ("style", wintypes.UINT),
-            ("lpfnWndProc", WNDPROC),
-            ("cbClsExtra", ctypes.c_int),
-            ("cbWndExtra", ctypes.c_int),
-            ("hInstance", wintypes.HINSTANCE),
-            ("hIcon", wintypes.HICON),
-            ("hCursor", wintypes.HCURSOR),
-            ("hbrBackground", wintypes.HBRUSH),
-            ("lpszMenuName", wintypes.LPCWSTR),
-            ("lpszClassName", wintypes.LPCWSTR),
-            ("hIconSm", wintypes.HICON),
-        ]
-
-    wc = WNDCLASSEXW()
-    wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
-    wc.lpfnWndProc = proc_ref
-    wc.hInstance = hinst
-    wc.lpszClassName = class_name
-
-    atom = user32.RegisterClassExW(ctypes.byref(wc))
-    if not atom:
-        clipboard_poll_loop(base_url, stop_event, on_item=on_item, forward_kwargs=forward_kwargs)
-        return
-
-    hwnd = user32.CreateWindowExW(0, class_name, "exile-mcp-clip", 0, 0, 0, 0, 0, HWND_MESSAGE, None, hinst, None)
-    if not hwnd or not user32.AddClipboardFormatListener(hwnd):
-        if hwnd:
-            user32.DestroyWindow(hwnd)
-        user32.UnregisterClassW(class_name, hinst)
-        clipboard_poll_loop(base_url, stop_event, on_item=on_item, forward_kwargs=forward_kwargs)
-        return
-
-    msg = wintypes.MSG()
-    try:
-        while not stop_event.is_set():
-            while user32.PeekMessageW(ctypes.byref(msg), hwnd, 0, 0, PM_REMOVE):
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-            stop_event.wait(0.05)
-    finally:
-        user32.RemoveClipboardFormatListener(hwnd)
-        user32.DestroyWindow(hwnd)
-        user32.UnregisterClassW(class_name, hinst)
 
 
 def hotkey_loop_windows(
@@ -543,7 +447,7 @@ def main() -> int:
 
         if sys.platform == "win32" and not args.no_clipboard:
             t_clip = threading.Thread(
-                target=clipboard_event_loop_windows,
+                target=clipboard_poll_loop,
                 args=(args.url, stop_event),
                 kwargs={"on_item": on_item_mini_hud, "forward_kwargs": forward_kwargs},
                 daemon=True,

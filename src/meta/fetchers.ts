@@ -1019,6 +1019,22 @@ export async function fetchPobImportCode(
     }
     return { id, url: `https://pob.codes/b/${id}`, code };
   }
+  // The same address Path of Building opens from a poe.ninja character's import link.
+  const ladder = trimmed.match(/^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/builds\/([^/?#]+)\/character\/([^/?#]+)\/([^/?#]+)/i);
+  const uri = trimmed.match(/^pob2:[/\\]*poeninja[/\\]+(.+)$/i);
+  if (ladder || uri) {
+    const q = ladder ? ladder.slice(1).map((s) => encodeURIComponent(decodeURIComponent(s))) : [];
+    const path = ladder ? `overview/code?account=${q[1]}&name=${q[2]}&overview=${q[0]}` : uri![1]!;
+    const rawUrl = `https://poe.ninja/poe2/pob/raw/${path}`;
+    const res = await (opts.fetchImpl ?? fetch)(rawUrl, {
+      headers: buildHeaders(opts.userAgent, "text/plain"),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`poe.ninja build import HTTP ${res.status} for ${trimmed}. The character may have left the ladder; paste its PoB code instead.`);
+    const code = (await readResponseTextWithCap(res, DEFAULT_MAX_TEXT_RESPONSE_BYTES, "poe.ninja build import")).trim();
+    if (!/^[A-Za-z0-9+/_=-]{120,}$/.test(code)) throw new Error(`poe.ninja returned no build code for ${trimmed}.`);
+    return { id: path, url: rawUrl, code };
+  }
   if (/^https?:\/\/(?:www\.)?poe\.ninja\/(?:poe2\/)?pob\/([A-Za-z0-9_-]+)/i.test(trimmed)) {
     const id = trimmed.match(/\/pob\/([A-Za-z0-9_-]+)/i)![1]!;
     const pageUrl = `https://poe.ninja/poe2/pob/${id}`;

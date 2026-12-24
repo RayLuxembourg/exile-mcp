@@ -1,6 +1,7 @@
 import { loadBundledModPools, type BundledModPoolPack } from "../data/pools.js";
 import { lruGet, lruSet } from "../net/httpLimits.js";
 import type { AffixSide, ItemRarity, ModTierSpec, ParsedPoe2Item, TabletMeta, TabletType, WaystoneMeta } from "../types.js";
+import { lookupBase } from "../trade/defence.js";
 import { isFlavourProseLine, isKnownModWording, normalizeModWording } from "./mod-wordings.js";
 
 const LOCALIZED_RARITY_LABELS = new Set(["rarity", "稀有度", "レアリティ", "희귀도", "редкость", "ความหายาก", "raridade", "seltenheit", "rareté", "rareza", "rzadkość"]);
@@ -46,6 +47,26 @@ function isFlavourTextLine(line: string): boolean {
   const norm = normalizeModWording(trimmed);
   if (getKnownDigitlessModTexts().has(norm)) return false;
   return true;
+}
+
+/** Bases-pack `type` -> in-game `Item Class:` label, for copies that omit the header line. */
+const ITEM_CLASS_BY_BASE_TYPE: Record<string, string> = {
+  Amulet: "Amulets", Belt: "Belts", "Body Armour": "Body Armours", Boots: "Boots", Bow: "Bows",
+  Claw: "Claws", Crossbow: "Crossbows", Dagger: "Daggers", Flail: "Flails", Charm: "Charms",
+  Focus: "Foci", Gloves: "Gloves", Helmet: "Helmets", Jewel: "Jewels", "One Hand Axe": "One Hand Axes",
+  "One Hand Mace": "One Hand Maces", "One Hand Sword": "One Hand Swords", Quiver: "Quivers", Ring: "Rings",
+  Sceptre: "Sceptres", Shield: "Shields", Spear: "Spears", Staff: "Staves", Talisman: "Talismans",
+  Trap: "Traps", "Two Hand Axe": "Two Hand Axes", "Two Hand Mace": "Two Hand Maces",
+  "Two Hand Sword": "Two Hand Swords", Wand: "Wands",
+};
+
+/** Derives the item class from the base type (e.g. "Secured Wraps" -> "Gloves"); null when the base is unknown. */
+function inferItemClassFromBase(baseType: string): string | null {
+  const base = lookupBase(baseType.replace(/^(?:Superior|Exceptional)\s+/i, ""));
+  if (!base) return null;
+  if (base.type === "Staff" && base.subType === "Warstaff") return "Quarterstaves";
+  if (base.type === "Flask") return `${base.subType ?? "Life"} Flasks`;
+  return ITEM_CLASS_BY_BASE_TYPE[base.type] ?? null;
 }
 
 let cachedPackRef: BundledModPoolPack | null = null;
@@ -569,6 +590,9 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
       let pendingGroupId: number | null = null;
       let pendingFractured = false;
       let pendingCrafted = false;
+      // Flavour text always sits in its own section, so prose next to a rolled mod is a mod
+      // ("Life Leech recovers based on your Cold damage as well as Physical damage").
+      const isModSection = lines.some((l) => /\d/.test(l) && !META_LINE_RE.test(l) && !isFlavourProseLine(l));
 
       const resetPending = () => {
         pendingSection = null;
@@ -664,7 +688,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
         if (/^"/.test(line)) continue;
         const underBraceHeader =
           pendingSection != null || pendingHint != null || pendingFractured || pendingCrafted;
-        if (!underBraceHeader && isFlavourTextLine(line)) {
+        if (!underBraceHeader && !isModSection && isFlavourTextLine(line)) {
           resetPending();
           continue;
         }
@@ -709,6 +733,10 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
     baseType = CANONICAL_TABLET_BASE_NAMES[detectedTabletKind];
   } else if (detectedTabletKind && /\bprecursor\s+tablet\b/i.test(baseType)) {
     baseType = CANONICAL_TABLET_BASE_NAMES[detectedTabletKind];
+  }
+
+  if (!itemClass) {
+    itemClass = isWaystone ? "Waystones" : isTablet ? "Tablet" : inferItemClassFromBase(baseType);
   }
 
   let waystoneMeta: WaystoneMeta | undefined;

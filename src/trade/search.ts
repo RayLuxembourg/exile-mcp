@@ -871,6 +871,13 @@ export async function fetchTrade2WithRateLimit(
         reqSeq,
       );
 
+      // A 429 without any x-rate-limit header is a site-wide block of this IP, not one endpoint's limit.
+      if (res.status === 429 && !res.headers.get("x-rate-limit-rules") && !headerPolicy) {
+        for (const other of [POLICY_TRADE_SEARCH, POLICY_TRADE_FETCH, POLICY_TRADE_EXCHANGE]) {
+          if (other !== effectivePolicy) updateRateState(other, res.headers, afterNow, opts.maxWaitMs, res.status, statePath);
+        }
+      }
+
       const updatedState = getPolicyRateStateSnapshot(effectivePolicy);
       if (updatedState) {
         void reportIpcHeaders({

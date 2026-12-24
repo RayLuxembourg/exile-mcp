@@ -17,6 +17,7 @@ import { listLocalPobBuilds, readLocalPobBuild, type LocalPobBuildEntry } from "
 import { simulateMapClear, type MapClearResult } from "../pob/mapClear.js";
 import { parsePobBuild, type ParsedPobBuild } from "../pob/parser.js";
 import { fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
+import { DEFAULT_POE2_LEAGUE } from "../trade/url.js";
 import type { ModPoolSpec } from "../types.js";
 import { AiAdvisor, type AiAdvisorConfig, type AiVerdict, type McpSamplingBridgeFn } from "./aiAdvisor.js";
 import {
@@ -426,11 +427,25 @@ export function matchLocalBuildForCharacter(
   }
 }
 
+/** The class label is unambiguous, unlike base names ("Ring Mail", "Harvester"), so it is checked first. */
+const SLOT_BY_ITEM_CLASS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^boots?$/, "Boots"],
+  [/^helmets?$/, "Helmet"],
+  [/^gloves?$/, "Gloves"],
+  [/^body armours?$/, "Body Armour"],
+  [/^belts?$/, "Belt"],
+  [/^amulets?$/, "Amulet"],
+  [/^rings?$/, "Ring 1"],
+  [/^(?:shields?|bucklers?|foci|focus|quivers?)$/, "Weapon 2"],
+];
+
 export function inferPobSlotFromItem(item: ParsedPoe2ItemWithCatalyst): string | null {
   const cls = (item.itemClass ?? "").toLowerCase();
   const base = (item.baseType ?? "").toLowerCase();
   const text = `${cls} ${base}`;
 
+  const byClass = SLOT_BY_ITEM_CLASS.find(([re]) => re.test(cls));
+  if (byClass) return byClass[1];
   if (/\btablet\b|\bwaystone\b/.test(text)) return null;
   if (/\bboot|greave|sandal|slipper|sabaton\b/.test(text)) return "Boots";
   if (/\bhelmet|helm|tiara|circlet|crown|hood|mask|cap\b/.test(text)) return "Helmet";
@@ -438,11 +453,11 @@ export function inferPobSlotFromItem(item: ParsedPoe2ItemWithCatalyst): string |
   if (/\bbody\s*armour|vest|coat|robe|regalia|raiment|jacket|cuirass|garb|armour\b/.test(text)) {
     return "Body Armour";
   }
-  if (/\bbelt|sash\b/.test(text)) return "Belt";
+  if (/\b(?:belt|sash)s?\b/.test(text)) return "Belt";
   if (/\bamulet\b/.test(text)) return "Amulet";
   if (/\bring\b/.test(text)) return "Ring 1";
-  if (/\bshield|targe|buckler|foc|quiver\b/.test(text)) return "Weapon 2";
-  if (/\bbow|crossbow|wand|sceptre|staff|quarterstaff|spear|sword|axe|mace|claw|dagger|flail\b/.test(text)) {
+  if (/\b(?:shield|targe|buckler|focus|foci|quiver)s?\b/.test(text)) return "Weapon 2";
+  if (/\b(?:bow|crossbow|wand|sceptre|staff|quarterstaff|spear|sword|axe|mace|claw|dagger|flail|trap|talisman)s?\b|\b(?:quarter)?staves\b/.test(text)) {
     return "Weapon 1";
   }
   return null;
@@ -802,11 +817,11 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
   let buildLockedByUser = Boolean(opts.buildPath?.trim());
   let buildError: string | null = null;
 
-  let cachedRates: { fetchedAtMs: number; rates: ExchangeRates } | null = null;
+  let cachedRates: { league: string; fetchedAtMs: number; rates: ExchangeRates } | null = null;
   const resolveRates = async (league?: string): Promise<ExchangeRates | null> => {
-    const targetLeague = league?.trim() || opts.league?.trim() || "Standard";
+    const targetLeague = league?.trim() || opts.league?.trim() || DEFAULT_POE2_LEAGUE;
     const now = Date.now();
-    if (cachedRates && now - cachedRates.fetchedAtMs < EXCHANGE_RATE_CACHE_TTL_MS) {
+    if (cachedRates && cachedRates.league === targetLeague && now - cachedRates.fetchedAtMs < EXCHANGE_RATE_CACHE_TTL_MS) {
       return cachedRates.rates;
     }
     if (!opts.fetchExchangeRatesFn && process.env.VITEST) {
@@ -817,7 +832,7 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
         ? await opts.fetchExchangeRatesFn(targetLeague)
         : await fetchExchangeRates(targetLeague);
       if (rates && (rates.exaltedPerDivine || rates.chaosPerDivine)) {
-        cachedRates = { fetchedAtMs: now, rates };
+        cachedRates = { league: targetLeague, fetchedAtMs: now, rates };
         stashWatcher.setExchangeRates({
           exaltedPerDivine: rates.exaltedPerDivine,
           chaosPerDivine: rates.chaosPerDivine,

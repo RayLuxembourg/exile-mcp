@@ -15,10 +15,12 @@ export interface BossSpec {
   id: string;
   name: string;
   entryItem: string;
+  /** Items bought for one attempt when the entry is a set; their live prices are summed. */
+  entryParts?: readonly string[];
   defaultEntryEx: number;
   drops: BossDropSpec[];
   /** Set when drop rates come from a recorded community sample instead of provisional estimates. */
-  provenance?: "community_sample_100_runs";
+  provenance?: "community_sample_100_runs" | "community_model_235_kills";
   sourceUrl?: string;
   /** ISO date the community page's Current Value price column was read; absent = provisional pre-launch defaults. */
   pricesAsOf?: string;
@@ -29,12 +31,18 @@ export const POE2_PINNACLE_BOSSES: readonly BossSpec[] = [
     id: "arbiter",
     name: "The Arbiter of Ash",
     entryItem: "Crisis Fragment Set (3x)",
-    defaultEntryEx: 420,
+    entryParts: ["Weathered Crisis Fragment", "Faded Crisis Fragment", "Ancient Crisis Fragment"],
+    defaultEntryEx: divToEx(7.4),
+    provenance: "community_model_235_kills",
+    sourceUrl: "https://farmofexile.com/poe2/article/the-arbiter-of-ash",
+    pricesAsOf: "2026-12-24",
     drops: [
-      { item: "Morior Invictus", dropRate: 0.14, defaultPriceEx: 950 },
-      { item: "Sine Aequo", dropRate: 0.22, defaultPriceEx: 180 },
-      { item: "Ab Aeterno", dropRate: 0.28, defaultPriceEx: 90 },
-      { item: "Solus Ipse", dropRate: 0.18, defaultPriceEx: 240 },
+      { item: "Morior Invictus", dropRate: 0.48, defaultPriceEx: divToEx(2.9) },
+      { item: "Prism of Belief", dropRate: 0.23, defaultPriceEx: divToEx(6.1) },
+      { item: "Sacred Flame", dropRate: 0.12, defaultPriceEx: chaosToEx(9), chaosPrice: 9 },
+      { item: "Solus Ipse", dropRate: 0.1057, defaultPriceEx: chaosToEx(1), chaosPrice: 1 },
+      { item: "Ab Aeterno", dropRate: 0.0367, defaultPriceEx: chaosToEx(1), chaosPrice: 1 },
+      { item: "Sine Aequo", dropRate: 0.0276, defaultPriceEx: divToEx(1.2) },
     ],
   },
   {
@@ -97,7 +105,10 @@ export const POE2_PINNACLE_BOSSES: readonly BossSpec[] = [
   },
 ];
 
-export type BossEvRowProvenance = "provisional_pre_launch_estimates" | "community_sample_100_runs";
+export type BossEvRowProvenance =
+  | "provisional_pre_launch_estimates"
+  | "community_sample_100_runs"
+  | "community_model_235_kills";
 export type BossEvProvenance = BossEvRowProvenance | "mixed_community_sample_and_provisional";
 
 export interface BossEvRow {
@@ -130,15 +141,16 @@ export interface BossEvResult {
 export function computeBossEv(priceOverrides: Record<string, number> = {}): BossEvResult {
   const lookup = (name: string, fallback: number) => {
     const lc = name.toLowerCase();
-    for (const [k, v] of Object.entries(priceOverrides)) {
-      if (k.toLowerCase() === lc && Number.isFinite(v) && v > 0) return v;
-    }
-    return fallback;
+    const priced = Object.entries(priceOverrides).filter(([, v]) => Number.isFinite(v) && v > 0);
+    // poe2scout lists uniques with their base ("Ingenuity Utility Belt").
+    const hit = priced.find(([k]) => k.toLowerCase() === lc) ?? priced.find(([k]) => k.toLowerCase().startsWith(`${lc} `));
+    return hit ? hit[1] : fallback;
   };
 
   const provenanceByBoss: Record<string, BossEvRowProvenance> = {};
   const bosses: BossEvRow[] = POE2_PINNACLE_BOSSES.map((b) => {
-    const entry = lookup(b.entryItem, b.defaultEntryEx);
+    const parts = (b.entryParts ?? []).map((p) => lookup(p, 0));
+    const entry = lookup(b.entryItem, parts.length > 0 && parts.every((p) => p > 0) ? parts.reduce((x, y) => x + y, 0) : b.defaultEntryEx);
     let ev = 0;
     let topChase = b.drops[0]?.item ?? "";
     let topContrib = -1;
@@ -174,7 +186,7 @@ export function computeBossEv(priceOverrides: Record<string, number> = {}): Boss
     distinct.length === 1 ? distinct[0]! : "mixed_community_sample_and_provisional";
 
   const caveat =
-    "Per-row provenance: Vessel of Kulemak drop rates are a 100-run community sample (Farm of Exile) and its default prices are that page's Current Value column read 2026-12-22 (div quotes at 266 ex/div, Chaos Orb quotes at 11.79 ex/chaos); the other four pinnacle bosses still use provisional pre-launch drop rates and prices. Pass live priceOverrides from poe2scout for current ROI.";
+    "Per-row provenance: Vessel of Kulemak drop rates are a 100-run community sample (Farm of Exile) and its default prices are that page's Current Value column read 2026-12-22 (div quotes at 266 ex/div, Chaos Orb quotes at 11.79 ex/chaos); The Arbiter of Ash uses drop rates modelled from 235 community kills (page read 2026-12-24); the other three pinnacle bosses still use provisional pre-launch drop rates. Pass live: true for current prices.";
 
   return {
     patch: "1.0.0",

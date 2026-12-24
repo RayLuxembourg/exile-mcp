@@ -252,7 +252,7 @@ function Find-PythonWithPyWebView {
     $cmd = Get-Command $name -ErrorAction SilentlyContinue
     if ($null -eq $cmd) { continue }
     try {
-      $probeArgs = if ($name -eq "py") { @("-3", "-c", "import webview") } else { @("-c", "import webview") }
+      $probeArgs = if ($name -eq "py") { @("-3", "-c", '"import webview"') } else { @("-c", '"import webview"') }
       $p = Start-Process -FilePath $cmd.Source -ArgumentList $probeArgs -WindowStyle Hidden -Wait -PassThru
       if ($p.ExitCode -eq 0) {
         return [PSCustomObject]@{
@@ -460,6 +460,7 @@ function Open-OverlayHud {
     $pyArgs.Add($script:Layout.OverlayPy)
     $pyArgs.Add("--url")
     $pyArgs.Add($script:BaseUrl)
+    $pyArgs.Add("--live-comps")
     if ($script:MiniHudEnabled) {
       $pyArgs.Add("--mini-hud")
     }

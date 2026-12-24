@@ -24,7 +24,11 @@ import { planCommanderDispatch } from "../economy/commanders.js";
 import { priceItemWithComps } from "../economy/compPricing.js";
 import { type LeaguePricingStage } from "../economy/pricing.js";
 import { generateFarmingKit } from "../economy/farmingKit.js";
-import { computeBossEv, rankFarmingStrategies } from "../economy/strategies.js";
+import { importCharacter } from "../character/import.js";
+import { characterToPeer, queryCachedPeers, upsertCachedPeers, type CachedPeer } from "../meta/peerCache.js";
+import { finishedItemText, pickTargets, planTopOption, topModsForSlot } from "../crafting/copyTop.js";
+import { loadLivePriceBook, logFarmSession, rankFarms, readFarmSessions, valueFarmSession } from "../economy/farmPlanner.js";
+import { computeBossEv, POE2_PINNACLE_BOSSES, rankFarmingStrategies } from "../economy/strategies.js";
 import { auditLootFilter } from "../filter/audit.js";
 import {
   generateLootFilter,
@@ -67,6 +71,9 @@ import {
   createInitialClientLogState,
   type ClientLogEvent,
   type ClientLogState,
+  getDefaultClientLogPaths,
+  recentMapPace,
+  summarizeMapSession,
 } from "../overlay/clientLog.js";
 import { importBuild } from "../character/import.js";
 import { computeCharacter, runWhatIf } from "../character/whatif.js";
@@ -125,7 +132,7 @@ import {
   type FinishedListingInput,
   type SemiFinishedListingInput,
 } from "../trade/semiFinished.js";
-import { buildTrade2ExchangeUrl, buildTrade2SearchUrl } from "../trade/url.js";
+import { buildTrade2ExchangeUrl, buildTrade2SearchUrl, DEFAULT_POE2_LEAGUE } from "../trade/url.js";
 import type { ModPoolSpec } from "../types.js";
 import {
   buildElicitationHint,
@@ -454,7 +461,7 @@ export const EXILE_MCP_TOOLS = [
   {
     name: "poe2_craft_plan",
     description:
-      "Compute a state-conditional MDP and Monte Carlo crafting plan over omens, Greater/Perfect orbs, Essences, and provisional Forgemarks. Forgemarks are pre-launch placeholders for Castle Treasury Reforging; offline; returns { solver, reachable, expected_cost_exalted, p10, p50, p80, p95, bailout, verdict, steps, alternatives, validation }.",
+      "Compute a state-conditional MDP and Monte Carlo crafting plan over omens, Greater/Perfect orbs, Essences, and provisional Forgemarks (pre-launch placeholders for Castle Treasury Reforging). live: true uses current prices; returns { solver, reachable, expected_cost_exalted, p10, p50, p80, p95, bailout, verdict, steps, alternatives, validation }.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -479,6 +486,7 @@ export const EXILE_MCP_TOOLS = [
           type: "number",
           description: "Optional jewelry catalyst quality (0–50; defaults to 50 for Breach Ring with Catalysing Exaltation, or 20 otherwise)",
         },
+        live: { type: "boolean", description: "Fetch current prices for every orb, omen, bone and Essence first (default false: cached or bundled prices)" },
         partial_hit_resale_ex: {
           type: "number",
           description: "Optional expected partial-hit resale value in ex credited against sunk-cost restart expenses (defaults to 0)",
@@ -842,9 +850,15 @@ export const EXILE_MCP_TOOLS = [
   {
     name: "poe2_boss_ev",
     description:
-      "Compute PoE2 Pinnacle boss entry cost vs chase drop EV and ROI from static baseline estimates, not live telemetry. Per-row provenance (Kulemak is a 100-run community sample, others provisional); returns { bosses, assumptions, provenance, provenance_by_boss, caveat }. Verify live prices via poe2_prices_live.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    inputSchema: { type: "object", properties: {} },
+      "Compute PoE2 Pinnacle boss entry cost vs chase drop EV and ROI from static baseline estimates, not live telemetry. Per-row provenance (Kulemak is a 100-run community sample, others provisional); returns { bosses, assumptions, provenance, provenance_by_boss, caveat }. Pass live: true to value entry and drops at live prices.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        live: { type: "boolean", description: "Use live poe2scout prices instead of the dated defaults (default: false)" },
+        league: { type: "string", description: "With live: PoE2 league name (defaults to Conquerors of Wraeclast)" },
+      },
+    },
   },
   {
     name: "poe2_boss_readiness",
@@ -886,13 +900,21 @@ export const EXILE_MCP_TOOLS = [
   {
     name: "poe2_farming_strategy",
     description:
-      "Rank PoE2 1.0 Atlas farming strategies by league stage (league_start/day1_3, mid/week1_2, endgame/mid_late) and budget (low, mid, high). Read-only offline; uses static baseline estimates, not live telemetry; returns { stage, budget, strategies, provenance }. Full kit: poe2_farming_kit.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      "Rank PoE2 1.0 Atlas farming strategies by league stage (league_start/day1_3, mid/week1_2, endgame/mid_late) and budget (low, mid, high). Static baseline by default; live: true ranks real profit per hour from recorded drops, live prices and your own map pace. log_session stores a session. Full kit: poe2_farming_kit.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
         stage: { type: "string", description: "League stage: league_start (or day1_3), mid (or week1_2), endgame (or mid_late)" },
         budget: { type: "string", description: "Budget tier: low, mid (or medium), high" },
+        live: { type: "boolean", description: "Rank farms by profit per hour at live prices (default: false, static baseline)" },
+        budget_div: { type: "number", description: "With live: Divine Orbs you can spend; farms needing more for 20 runs are excluded" },
+        league: { type: "string", description: "With live: PoE2 league name (defaults to Conquerors of Wraeclast)" },
+        client_log_path: { type: "string", description: "With live: `Client.txt` path for your own pace (default: found automatically)" },
+        log_session: {
+          type: "object",
+          description: "Store a finished session and get its profit: { farm, runs, loot: { \"Item Name\": count }, spent_div? }. Later rankings blend in your drops.",
+        },
       },
     },
   },
@@ -1478,7 +1500,11 @@ export const EXILE_MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["save", "get", "compare", "list", "ingest", "peers"], description: "Snapshot operation: save, get, compare, list, ingest, or peers" },
+        action: { type: "string", enum: ["save", "get", "compare", "list", "ingest", "peers", "craft_like_top"], description: "Snapshot operation: save, get, compare, list, ingest, or peers. craft_like_top reads the gear of top players and returns craft plans, costs and a buy price for one slot" },
+        links: { type: "array", items: { type: "string" }, description: "craft_like_top: poe.ninja character links from the builds list, or PoB codes (5+ gives a solid consensus). Omit to use cached peers" },
+        slot: { type: "string", description: "craft_like_top: helmet, body_armour, gloves, boots, belt, amulet, ring1, ring2, weapon1 or weapon2" },
+        budget_div: { type: "number", description: "craft_like_top: Divine Orbs you can spend" },
+        ilvl: { type: "integer", description: "craft_like_top: item level of the base you will craft on (default 82)" },
         slug: { type: "string", description: "Snapshot name (lowercase letters, digits, - and _); derived from league, class and skill on save when omitted" },
         cache_dir: { type: "string", description: "Optional local cache directory override (defaults to ~/.exile-mcp/cache)" },
         league: { type: "string", description: "PoE2 league name" },
@@ -2748,6 +2774,18 @@ const SCOUT_CRAFT_PRICE_MAP: ReadonlyArray<readonly [string, string]> = [
   ["omen of the liege", "liegeEx"],
   ["omen of the blackblooded", "blackbloodedEx"],
   ["omen of chance", "omenOfChanceEx"],
+  ["orb of transmutation", "transmuteEx"],
+  ["greater orb of transmutation", "greaterTransmuteEx"],
+  ["perfect orb of transmutation", "perfectTransmuteEx"],
+  ["orb of augmentation", "augmentEx"],
+  ["greater orb of augmentation", "greaterAugmentEx"],
+  ["perfect orb of augmentation", "perfectAugmentEx"],
+  ["preserved collarbone", "preservedCollarboneEx"],
+  ["preserved rib", "preservedRibEx"],
+  ["preserved jawbone", "preservedJawboneEx"],
+  ["ancient collarbone", "ancientCollarboneEx"],
+  ["ancient rib", "ancientRibEx"],
+  ["ancient jawbone", "ancientJawboneEx"],
 ];
 
 const cachedScoutPricesByLeague = new Map<string, Map<string, number>>();
@@ -2769,7 +2807,17 @@ function recordCachedScoutItems(
   }
 }
 
-type CraftPriceSource = "live_cached" | "bundled_defaults" | "caller_override";
+type CraftPriceSource = "live" | "live_cached" | "partly_live_cached" | "bundled_defaults" | "caller_override";
+const CRAFT_PRICE_CATEGORIES = ["currency", "ritual", "abyss", "essences"] as const;
+
+/** Fetches every crafting price in one snapshot, then resolves it like the warm caches. */
+async function fetchLiveCraftPrices(league: string | undefined) {
+  const results = await Promise.all(CRAFT_PRICE_CATEGORIES.map((category) => fetchPoe2ScoutPrices({ league, category })));
+  for (const r of results) recordCachedScoutItems(league, r.items);
+  const cached = resolveCachedLiveCraftPrices(league);
+  if (!cached.prices?.divineEx) throw new Error("Live crafting prices are unavailable right now. Try again in a few minutes, or pass prices yourself.");
+  return { ...cached, priceSource: "live" as CraftPriceSource, fetchedAt: results.map((r) => r.fetched_at).sort()[0] };
+}
 
 /**
  * Opportunistically resolves already-warm live currency/omen prices from memory or
@@ -2777,7 +2825,7 @@ type CraftPriceSource = "live_cached" | "bundled_defaults" | "caller_override";
  */
 function resolveCachedLiveCraftPrices(
   league: string | undefined,
-): { prices: Record<string, number> | undefined; priceSource: "live_cached" | "bundled_defaults" } {
+): { prices: Record<string, number> | undefined; priceSource: CraftPriceSource } {
   const leagueKeys = [
     (league?.trim() || process.env.POE2_LEAGUE?.trim() || process.env.POE_LEAGUE?.trim() || "").toLowerCase(),
     "",
@@ -2798,7 +2846,7 @@ function resolveCachedLiveCraftPrices(
   try {
     const store = new LastGoodStore({ namespace: "poe2scout", ttlMs: 24 * 3_600_000 });
     for (const lk of uniqueKeys) {
-      for (const cat of ["currency", "ritual"]) {
+      for (const cat of CRAFT_PRICE_CATEGORIES) {
         const rec = store.get<{ items?: Array<{ name?: string; priceEx?: number | null }> }>(`${lk}|${cat}`);
         for (const it of rec?.value?.items ?? []) {
           if (typeof it.name !== "string" || typeof it.priceEx !== "number" || !Number.isFinite(it.priceEx) || it.priceEx <= 0) {
@@ -2848,9 +2896,108 @@ function resolveCachedLiveCraftPrices(
     // Disk cache read is best-effort only.
   }
 
+  const essencePrices = Object.fromEntries([...byName].filter(([name]) => name.includes("essence of")));
+  const covered = SCOUT_CRAFT_PRICE_MAP.filter(([, key]) => out[key] !== undefined).length / SCOUT_CRAFT_PRICE_MAP.length;
   return Object.keys(out).length > 0
-    ? { prices: out, priceSource: "live_cached" }
+    ? {
+        prices: { ...out, ...(Object.keys(essencePrices).length > 0 ? { essencePrices } : {}) } as Record<string, number>,
+        priceSource: covered >= 0.8 ? "live_cached" : "partly_live_cached",
+      }
     : { prices: undefined, priceSource: "bundled_defaults" };
+}
+
+const MIN_TOP_PLAYERS = 5;
+
+/** Copies what top players wear in one slot: consensus mods, craft plans for them, and the price of buying instead. */
+async function craftLikeTop(args: Record<string, unknown>, fallbackLeague: string, needPool: (base: string) => ModPoolSpec) {
+  const league = typeof args.league === "string" && args.league.trim() ? args.league : fallbackLeague;
+  const slot = String(args.slot ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const links = Array.isArray(args.links) ? args.links.map(String).slice(0, 20) : [];
+  const failed: string[] = [];
+  const imported: CachedPeer[] = [];
+  for (const link of links) {
+    try {
+      const { character } = await importCharacter(link);
+      const who = link.match(/[?&]name=([^&]+)/)?.[1] ?? link.match(/\/character\/[^/]+\/([^/?#]+)/)?.[1];
+      imported.push(characterToPeer(character, { league, sourceRef: link.slice(0, 200), ...(who ? { name: decodeURIComponent(who) } : {}) }));
+    } catch (err) {
+      failed.push(`${link.slice(0, 120)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (imported.length > 0) upsertCachedPeers(imported);
+  const str = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : undefined);
+  const peers = (imported.length > 0 ? imported : queryCachedPeers({ league, class: str("class"), ascendancy: str("ascendancy"), skill: str("skill") })).filter(
+    (p) => p.slots?.[slot]?.mods?.length,
+  );
+  if (peers.length === 0) {
+    return {
+      verdict: "NEEDS_PEERS",
+      message: `No player gear for slot "${slot}". Open poe.ninja/poe2/builds, pick your class, and pass 5 or more character links in links.`,
+      failed_links: failed,
+    };
+  }
+  const worn = peers.map((p) => p.slots![slot]!);
+  const rares = worn.filter((i) => /rare/i.test(i.rarity ?? ""));
+  const uniques = Object.entries(
+    worn.filter((i) => /unique/i.test(i.rarity ?? "")).reduce<Record<string, number>>((n, i) => ({ ...n, [i.name ?? "?"]: (n[i.name ?? "?"] ?? 0) + 1 }), {}),
+  )
+    .map(([unique, count]) => ({ name: unique, share_pct: Math.round((count / worn.length) * 100) }))
+    .sort((a, b) => b.share_pct - a.share_pct);
+  const evidence = {
+    players: peers.length,
+    confidence: rares.length >= MIN_TOP_PLAYERS ? "good" : "low",
+    ...(rares.length < MIN_TOP_PLAYERS ? { note: `Only ${rares.length} rare item(s) in this slot. Add more character links for a real consensus.` } : {}),
+    uniques_worn: uniques,
+    failed_links: failed,
+  };
+  if (rares.length === 0) return { verdict: "BUY_UNIQUE", slot, evidence };
+
+  const bases = rares.map((i) => i.base_type ?? "").filter(Boolean);
+  const base = bases.sort((a, b) => bases.filter((x) => x === b).length - bases.filter((x) => x === a).length)[0] ?? "";
+  const ilvl = Number(args.ilvl ?? 82);
+  const budgetDiv = typeof args.budget_div === "number" ? args.budget_div : undefined;
+  const pool = needPool(base);
+  const mods = topModsForSlot(rares, pool);
+  const { prices, priceSource, fetchedAt } = await fetchLiveCraftPrices(league);
+  const exPerDiv = prices!.divineEx!;
+  const all = pickTargets(mods, 6, pool);
+  const relaxed = all.slice(0, 3).map((m) => ({ ...m, target: `T${m.tier + 2} ${m.stat}` }));
+  const sets = [
+    { label: "Full copy", mods: all },
+    { label: "Four key mods", mods: all.slice(0, 4) },
+    { label: "Three key mods", mods: all.slice(0, 3) },
+    { label: "Budget: three key mods, two tiers lower", mods: relaxed },
+  ].filter((s, i, a) => i === 0 || i === 3 || s.mods.length < a[i - 1]!.mods.length);
+  const options = sets.map((s) =>
+    planTopOption({ label: s.label, targets: s.mods.map((m) => m.target), pool, ilvl, baseName: base, prices, exPerDiv, budgetDiv }),
+  );
+  const chosen = options.findIndex((o) => o.reachable && o.fits_budget !== false);
+  const pick = sets[chosen >= 0 ? chosen : options.findIndex((o) => o.reachable)] ?? sets.at(-1)!;
+  const buy = await priceItemWithComps({ item_text: finishedItemText(base, ilvl, pick.mods), league, liveComps: true }).catch((err: unknown) => ({ error: String(err) }));
+  const buyDiv = "estimatedMinDiv" in buy && buy.priceStatus === "live_verified" ? buy.estimatedMinDiv : null;
+  const craftDiv = options[sets.indexOf(pick)]?.expected_cost_div ?? null;
+  const verdict =
+    buyDiv === null
+      ? craftDiv === null ? "NO_ROUTE" : chosen >= 0 ? "CRAFT" : "OVER_BUDGET"
+      : craftDiv === null || buyDiv <= craftDiv
+        ? budgetDiv !== undefined && buyDiv > budgetDiv ? "OVER_BUDGET" : "BUY"
+        : chosen >= 0 ? "CRAFT" : "OVER_BUDGET";
+  return {
+    verdict,
+    compared_option: pick.label,
+    buy_price_div: buyDiv,
+    craft_expected_div: craftDiv,
+    ...(buyDiv === null ? { buy_note: "No reliable listings for this exact mod set, so the comparison is craft cost only." } : {}),
+    slot,
+    base,
+    ilvl,
+    evidence,
+    what_top_players_have: mods.slice(0, 10),
+    options,
+    price_source: priceSource,
+    prices_fetched_at: fetchedAt,
+    ex_per_div: Math.round(exPerDiv * 10) / 10,
+  };
 }
 
 function stampProvenance(
@@ -3022,6 +3169,8 @@ export function attachNextToolHints(resObj: ToolResultLike, hints: readonly Next
 }
 
 export const MAX_TEXT_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB cap for local text file reads
+/** Enough of `Client.txt` to hold a few dozen maps for the pace estimate. */
+const MAX_MAP_HISTORY_READ_BYTES = 16 * 1024 * 1024;
 export const MAX_CLIENT_LOG_READ_BYTES = 2 * 1024 * 1024; // 2 MiB tail cap for poe2_client_log local reads
 
 function readFileTailUtf8(filePath: string, maxBytes = MAX_CLIENT_LOG_READ_BYTES): { text: string; truncated: boolean } {
@@ -3797,7 +3946,9 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
             const hasCallerPrices = Boolean(rawPriceOverrides && Object.keys(rawPriceOverrides).length > 0);
             const cachedLive = hasCallerPrices
               ? { prices: rawPriceOverrides, priceSource: "caller_override" as CraftPriceSource }
-              : resolveCachedLiveCraftPrices(defaultLeague);
+              : args.live === true
+                ? await fetchLiveCraftPrices(defaultLeague ?? DEFAULT_POE2_LEAGUE)
+                : resolveCachedLiveCraftPrices(defaultLeague);
             const effectivePrices = cachedLive.prices;
             const priceSource = cachedLive.priceSource;
             const baseName = String(args.base ?? "");
@@ -3860,7 +4011,7 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
                 ...(plan.validation?.reasons ? { reasons: plan.validation.reasons } : {}),
               } as typeof guarded.validation;
             } else if (guarded.validation.blocked > 0) {
-              (guarded as { reachable?: boolean }).reachable = false;
+              if (guarded.expected_cost_exalted === null) (guarded as { reachable?: boolean }).reachable = false;
             }
             return {
               jsonrpc: "2.0",
@@ -4174,6 +4325,25 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
             };
           }
           case "poe2_boss_ev":
+            if (args.live === true) {
+              const book = await loadLivePriceBook(typeof args.league === "string" ? args.league : (defaultLeague ?? DEFAULT_POE2_LEAGUE));
+              const overrides: Record<string, number> = {};
+              const defaultPriced: string[] = [];
+              for (const item of POE2_PINNACLE_BOSSES.flatMap((b) => [...(b.entryParts ?? [b.entryItem]), ...b.drops.map((d) => d.item)])) {
+                const price = book.get(item);
+                if (price) overrides[item] = price.div * book.exPerDiv;
+                else defaultPriced.push(item);
+              }
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: textResult(
+                  { ...computeBossEv(overrides), live_prices_at: book.fetchedAt, ex_per_div: book.exPerDiv, items_on_default_prices: defaultPriced },
+                  patch,
+                  { toolName: name },
+                ),
+              };
+            }
             return { jsonrpc: "2.0", id, result: textResult(computeBossEv(), patch, { toolName: name }) };
           case "poe2_boss_readiness": {
             const rawBossPob =
@@ -4258,6 +4428,42 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
             };
           }
           case "poe2_farming_strategy":
+            if (args.live === true || (args.log_session && typeof args.log_session === "object")) {
+              const logged = args.log_session as { farm?: unknown; runs?: unknown; loot?: unknown; spent_div?: unknown } | undefined;
+              const session = logged
+                ? logFarmSession({
+                    farm: String(logged.farm ?? ""),
+                    runs: Number(logged.runs),
+                    loot: (logged.loot && typeof logged.loot === "object" ? logged.loot : {}) as Record<string, number>,
+                    ...(typeof logged.spent_div === "number" ? { spentDiv: logged.spent_div } : {}),
+                  })
+                : null;
+              const prices = await loadLivePriceBook(typeof args.league === "string" ? args.league : (defaultLeague ?? DEFAULT_POE2_LEAGUE));
+              const logPath = !allowLocalFiles
+                ? undefined
+                : typeof args.client_log_path === "string" && args.client_log_path.trim()
+                  ? args.client_log_path
+                  : getDefaultClientLogPaths().find((p) => existsSync(p));
+              const pace = logPath ? recentMapPace(readFileTailUtf8(logPath, MAX_MAP_HISTORY_READ_BYTES).text) : null;
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: textResult(
+                  {
+                    ...(session ? { logged_session: valueFarmSession(session, prices) } : {}),
+                    your_pace: pace,
+                    ...rankFarms({
+                      prices,
+                      budgetDiv: typeof args.budget_div === "number" ? args.budget_div : undefined,
+                      ownMapsPerHour: pace?.maps_per_hour ?? null,
+                      sessions: readFarmSessions(),
+                    }),
+                  },
+                  patch,
+                  { toolName: name },
+                ),
+              };
+            }
             return {
               jsonrpc: "2.0",
               id,
@@ -4372,6 +4578,10 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
             return { jsonrpc: "2.0", id, result: textResult(out, patch) };
           }
           case "poe2_meta_snapshot": {
+            if (args.action === "craft_like_top") {
+              const out = await craftLikeTop(args, defaultLeague ?? DEFAULT_POE2_LEAGUE, needPool);
+              return { jsonrpc: "2.0", id, result: textResult(out, patch, { toolName: name }) };
+            }
             const rawCode = typeof args.code_or_xml === "string" && args.code_or_xml.trim().length > 0
               ? await resolvePobInput(args.code_or_xml)
               : undefined;
@@ -5329,6 +5539,7 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
                   ...(truncated ? { truncated: true, max_bytes: MAX_CLIENT_LOG_READ_BYTES } : {}),
                   events: state.recentEvents,
                   state,
+                  map_session: (({ maps, ...totals }) => ({ ...totals, recent_maps: maps.slice(-10).reverse() }))(summarizeMapSession(text)),
                 },
                 patch,
                 { toolName: name },

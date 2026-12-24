@@ -13,7 +13,7 @@ import {
 } from "../trade/search.js";
 import { exchangeRateFromResponse, fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
 import type { Trade2LiveSearchParams } from "../trade/search.js";
-import { hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
+import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
 import { fetchPoe2ScoutPrices } from "../meta/fetchers.js";
 import { readTrade2DiskCache, writeTrade2DiskCache } from "../trade/diskCache.js";
 import { loadLiveCalibrationProfile, recordLiveCalibrationObservation } from "./calibration.js";
@@ -121,6 +121,12 @@ export type CompPriceResult = Omit<
   compSearchUrl: string | null;
   keyMods: CompKeyMod[];
   emptyReason?: CompEmptyReason;
+  /** True when the comps lack mods this item has, so the range is a floor ("at least"), not an estimate. */
+  priceIsFloor?: boolean;
+  /** One or two listings that match this item more tightly than the floor comps do. */
+  closestCopies?: { askingDiv: number[]; url: string };
+  /** Mods of this item that the comps were not required to have. */
+  unmatchedMods?: string[];
   /** Bare single-fractured base floor anchor in Divine Orbs (for clean 2-mod fractured bases when combo comps are thin). */
   fractured_floor_div?: number;
   /** Zero-comp heuristic numbers, kept for reference when comps were used or allowHeuristicGuess is true. */
@@ -177,6 +183,7 @@ interface CompStat {
 
 type CompCandidateTag =
   | "standard"
+  | "unfractured_floor"
   | "unique"
   | "tablet"
   | "waystone"
@@ -198,11 +205,12 @@ const LEVELS = [
   { factor: 0.7, rangeFactor: 0.75, defFactor: 0.85, mods: 3, base: false },
   { factor: 0.55, rangeFactor: 0.65, defFactor: 0.8, mods: 1, base: false },
 ] as const;
+const DEFENCE_ROLL_RE = /increased .*\b(?:Armour|Evasion|Energy Shield)\b|to (?:Armour|Evasion Rating|maximum Energy Shield)|\d energy shield$/i;
 const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 2;
+const COMP_LEVEL_CACHE_VERSION = 3;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -224,6 +232,8 @@ interface CompLevelCacheItem {
   corrupted: boolean;
   fractured: boolean;
   keyRolls: string[];
+  /** Every explicit and desecrated line, so unique variants can be compared copy by copy. */
+  explicits?: string[];
   indexed: string | null;
   account: string | null;
   directUrl: string | null;
@@ -306,6 +316,7 @@ async function searchCompLevel(
       corrupted: Boolean(it.corrupted),
       fractured: Boolean((it.fracturedMods?.length ?? 0) > 0),
       keyRolls,
+      explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? [])],
       indexed: it.indexed ?? null,
       account: it.account ?? null,
       directUrl: it.direct_url ?? null,
@@ -621,24 +632,29 @@ export function buildCompStats(
   lines: string[],
   weights: Map<string, number>,
   resolveCtx?: { category?: string; base_type?: string },
-  domainHints?: { fracturedKeys?: ReadonlySet<string>; desecratedKeys?: ReadonlySet<string> },
+  domainHints?: { fracturedKeys?: ReadonlySet<string>; desecratedKeys?: ReadonlySet<string>; keepFluff?: boolean },
 ): { pseudo: CompStat[]; mods: CompStat[]; omitted: CompKeyMod[] } {
   const uniqueLines = [...new Set(lines)];
+  const flatLines = uniqueLines.filter((l) => !/\bper\b/i.test(l));
   const pseudo: CompStat[] = [];
   const omitted: CompKeyMod[] = [];
   const res = summarizeResistances(uniqueLines);
   if (res.elemental >= 20) pseudo.push({ id: "pseudo.pseudo_total_elemental_resistance", base: res.elemental, label: `${res.elemental}% total elemental resistance` });
   if (res.chaos >= 10) pseudo.push({ id: "pseudo.pseudo_total_chaos_resistance", base: res.chaos, label: `${res.chaos}% chaos resistance` });
   const attrs =
-    sumLines(uniqueLines, /\+(\d+) to (?:Strength|Dexterity|Intelligence)\b/i) +
-    3 * sumLines(uniqueLines, /\+(\d+) to all Attributes/i);
+    sumLines(flatLines, /\+(\d+) to (?:Strength|Dexterity|Intelligence)\b/i) +
+    sumLines(flatLines, /\+(\d+) to (?:Strength|Dexterity) and (?:Dexterity|Intelligence)\b/i) +
+    3 * sumLines(flatLines, /\+(\d+) to all Attributes/i);
   if (attrs >= 20) pseudo.push({ id: "pseudo.pseudo_total_attributes", base: attrs, label: `${attrs} total attributes` });
-  const life = sumLines(uniqueLines, /\+(\d+) to maximum Life/i);
+  const life = sumLines(flatLines, /\+(\d+) to maximum Life/i);
   if (life >= 20) pseudo.push({ id: "pseudo.pseudo_total_life", base: life, label: `${life} life` });
-  const es = sumLines(uniqueLines, /\+(\d+) to maximum Energy Shield/i);
+  const es = sumLines(flatLines, /\+(\d+) to maximum Energy Shield/i);
   if (es >= 20) pseudo.push({ id: "pseudo.pseudo_total_energy_shield", base: es, label: `${es} energy shield` });
 
-  const covered = /Resistances?\b|to (?:Strength|Dexterity|Intelligence|all Attributes)\b|to maximum (?:Life|Energy Shield)\b/i;
+  // Only flat rolls feed the pseudo totals: "Penetrate 50% Cold Resistance" and "per Socket filled" are their own stats.
+  const flatRollRe =
+    /^\+?\d+(?:\.\d+)?%? to (?:(?!maximum\b)[a-z, ]*\bResistances?|(?:Strength|Dexterity|Intelligence)(?: and (?:Dexterity|Intelligence))?|all Attributes|maximum (?:Life|Energy Shield))$/i;
+  const isCoveredByPseudo = (l: string) => flatRollRe.test(normalizeModKey(l));
   const modScore = (l: string) => {
     const clean = l.replace(/\s*\((?:implicit|enchant)\)\s*$/i, "");
     const baseWeight = weights.get(l) ?? weights.get(clean) ?? 0;
@@ -650,11 +666,11 @@ export function buildCompStats(
       const key = normalizeModKey(l);
       const isFractured = Boolean(domainHints?.fracturedKeys?.has(key));
       const isDesecrated = Boolean(domainHints?.desecratedKeys?.has(key));
-      if (covered.test(l)) {
+      if (isCoveredByPseudo(l)) {
         omitted.push({ label: l, included: false, omittedReason: "covered_by_pseudo", ...(isFractured ? { fractured: true } : {}), ...(isDesecrated ? { desecrated: true } : {}) });
         return false;
       }
-      if (FLUFF_MOD_RE.test(l)) {
+      if (!domainHints?.keepFluff && FLUFF_MOD_RE.test(l)) {
         omitted.push({ label: l, included: false, omittedReason: "fluff_mod", ...(isFractured ? { fractured: true } : {}), ...(isDesecrated ? { desecrated: true } : {}) });
         return false;
       }
@@ -672,8 +688,8 @@ export function buildCompStats(
       const isFractured = Boolean(domainHints?.fracturedKeys?.has(key));
       const isDesecrated = Boolean(domainHints?.desecratedKeys?.has(key));
       const nums = [...l.replace(/\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)/g, "").matchAll(/\d+(?:\.\d+)?/g)];
-      // Trade2 filters "Adds A to B ... Damage" by the average (A + B) / 2.
-      if (nums.length === 2 && /\bAdds\s+\d+(?:\.\d+)?\s+to\s+\d+(?:\.\d+)?\b/i.test(l)) {
+      // Trade2 filters "A to B ... Damage" by the average (A + B) / 2.
+      if (nums.length === 2 && /\d\s+to\s+\d+(?:\.\d+)?\b.*\bDamage\b/i.test(l)) {
         const avg = (Number(nums[0]![0]) + Number(nums[1]![0])) / 2;
         return {
           text: l,
@@ -744,7 +760,9 @@ function levelParams(
   levelIndex = 0,
 ): CompLevelCandidate {
   const minCharmSlots = headerMetrics.charmSlots != null && headerMetrics.charmSlots >= 2 ? headerMetrics.charmSlots : undefined;
-  const defenceGear = isDefenceGearClass(item.itemClass);
+  // Bare base defences add no value: past level 0 they only filter when a modifier raises them.
+  const rollsDefence = [...stats.pseudo, ...stats.mods].some((s) => DEFENCE_ROLL_RE.test(s.label));
+  const defenceGear = isDefenceGearClass(item.itemClass) && (levelIndex === 0 || rollsDefence);
   const def = item.defences;
   const minEs = defenceGear && def?.energyShield ? Math.floor(def.energyShield * lvl.defFactor) : undefined;
   const minEv = defenceGear && def?.evasion ? Math.floor(def.evasion * lvl.defFactor) : undefined;
@@ -1059,6 +1077,47 @@ function buildCleanCraftingBaseCandidates(
   return { candidates, fracturedFloorCandidate: null };
 }
 
+/** A unique roll counts as a premium only when it beats this share of the cheapest copies. */
+const PREMIUM_ROLL_SHARE = 0.8;
+const MIN_REFERENCE_COPIES = 4;
+
+/**
+ * Finds what makes this copy of a unique worth more than the cheapest ones on sale.
+ * `variants` are mods most cheap copies do not have (Morior Invictus rolls 3 from a pool);
+ * `premium` are mods every copy has, where this roll beats nearly all of them (best first).
+ * Returns null when too few reference copies carry mod text.
+ */
+export function pickUniqueKeyStats(
+  mods: CompStat[],
+  referenceCopies: readonly (readonly string[])[],
+): { variants: CompStat[]; premium: CompStat[] } | null {
+  const copies = referenceCopies.filter((c) => c.length > 0);
+  if (copies.length < MIN_REFERENCE_COPIES) return null;
+  const parse = (line: string) => {
+    const key = normalizeModKey(line);
+    const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+    return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
+  };
+  const parsed = copies.map((c) => new Map(c.map(parse).map((p) => [p.template, p.value])));
+  const variants: CompStat[] = [];
+  const premium: Array<{ stat: CompStat; gain: number }> = [];
+  for (const stat of mods) {
+    if (/\((?:implicit|enchant)\)|^Grants Skill:/i.test(stat.label)) continue;
+    const mine = parse(stat.label);
+    const values = parsed.map((c) => c.get(mine.template)).filter((v): v is number => v !== undefined);
+    if (values.length < copies.length * PREMIUM_ROLL_SHARE) {
+      variants.push(stat);
+      continue;
+    }
+    if (stat.base == null || /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i.test(stat.label)) continue;
+    const beaten = values.filter((v) => v < mine.value).length / values.length;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = quantile(sorted, 0.5);
+    if (beaten >= PREMIUM_ROLL_SHARE && mid > 0) premium.push({ stat, gain: mine.value / mid });
+  }
+  return { variants, premium: premium.sort((a, b) => b.gain - a.gain).map((p) => p.stat) };
+}
+
 function buildUniqueLevelCandidates(
   stats: { pseudo: CompStat[]; mods: CompStat[] },
   item: {
@@ -1071,6 +1130,7 @@ function buildUniqueLevelCandidates(
   },
   headerMetrics: ParsedItemHeaderMetrics,
   league?: string,
+  picked?: { variants: CompStat[]; premium: CompStat[] } | null,
 ): Array<{ params: Trade2LiveSearchParams; labels: string[] }> {
   const minSockets = (item.sockets ?? 0) > 0 ? item.sockets : undefined;
   const minQuality = (item.quality ?? 0) > 20 ? item.quality : undefined;
@@ -1099,7 +1159,32 @@ function buildUniqueLevelCandidates(
     limit: CHEAPEST_N,
   };
 
-  if (keyStats.length > 0) {
+  if (picked) {
+    const socketFilter = minSockets != null ? { min_rune_sockets: minSockets } : {};
+    const push = (chosen: Array<{ c: CompStat; factor: number | null }>, extra: Partial<Trade2LiveSearchParams> = {}) => {
+      if (chosen.length === 0) return;
+      candidates.push({
+        labels: [item.name, ...chosen.map(({ c }) => c.label)],
+        params: {
+          ...baseCommon,
+          ...socketFilter,
+          ...extra,
+          stats: chosen.map(({ c, factor }) => ({
+            ...(c.id ? { id: c.id } : { text: c.text }),
+            ...(c.base && factor != null ? { min: Math.floor(c.base * factor * 10) / 10 } : {}),
+            ...(c.desecrated && !c.id ? { desecrated: true } : {}),
+          })),
+        },
+      });
+    };
+    const variants = (factor: number | null) => picked.variants.map((c) => ({ c, factor }));
+    push([...variants(0.9), ...picked.premium.slice(0, 3).map((c) => ({ c, factor: 0.95 }))], {
+      ...(minSpirit != null ? { min_spirit: minSpirit } : {}),
+      ...(minCharmSlots != null ? { min_charm_slots: minCharmSlots } : {}),
+    });
+    push([...variants(0.8), ...picked.premium.slice(0, 2).map((c) => ({ c, factor: 0.9 }))]);
+    push(variants(null));
+  } else if (keyStats.length > 0) {
     const s0 = makeStats(0.9, 3);
     candidates.push({
       labels: [item.name, ...s0.labels],
@@ -1144,12 +1229,17 @@ function buildUniqueLevelCandidates(
   return candidates;
 }
 
-function toChaos(p: Trade2ItemPrice | null, r: { chaosPerDivine: number; chaosPerExalted: number }): number | null {
+function toChaos(
+  p: Trade2ItemPrice | null,
+  r: { chaosPerDivine: number; chaosPerExalted: number; chaosPerCurrency?: Record<string, number> },
+): number | null {
   if (!p || !(p.amount > 0)) return null;
   const c = p.currency.toLowerCase();
   if (c === "chaos" || c === "chaos-orb") return p.amount;
   if (c === "divine" || c === "divine-orb") return p.amount * r.chaosPerDivine;
   if (c === "exalted" || c === "exalted-orb") return p.amount * r.chaosPerExalted;
+  const other = r.chaosPerCurrency?.[c];
+  if (other) return p.amount * other;
   return null;
 }
 
@@ -1272,7 +1362,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   const nowImpl = input.trade?.nowImpl ?? Date.now;
   const bypassResultCache = !live || input.trade?.bypassCache === true || input.trade?.noCache === true;
   const itemTextHash = createHash("sha256").update(input.item_text, "utf8").digest("hex");
-  const cacheLeagueKey = (input.league ?? input.trade?.defaultLeague ?? "Standard").trim().toLowerCase();
+  const cacheLeagueKey = (input.league ?? input.trade?.defaultLeague ?? DEFAULT_POE2_LEAGUE).trim().toLowerCase();
   const resultCacheKey = [
     itemTextHash,
     cacheLeagueKey,
@@ -1311,6 +1401,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       ...(calibration ? { calibration } : {}),
     });
   };
+
+  const hasLiveRates = () => !suppliedRates && (rates?.source === "trade2_exchange" || rates?.source === "poe_ninja");
 
   const ratesView = (r: ExchangeRates) => ({
     chaosPerDivine: r.chaosPerDivine,
@@ -1379,7 +1471,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       return {
         ...h,
         sellingTips,
-        ...(rates?.source === "trade2_exchange" && !suppliedRates ? { rateSource: "live_exchange" as const } : {}),
+        ...(hasLiveRates() ? { rateSource: "live_exchange" as const } : {}),
         pricingMethod: "heuristic_fallback",
         priceStatus: opts.status,
         priceSource: "heuristic",
@@ -1429,7 +1521,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     return {
       ...h,
       sellingTips,
-      ...(rates?.source === "trade2_exchange" && !suppliedRates ? { rateSource: "live_exchange" as const } : {}),
+      ...(hasLiveRates() ? { rateSource: "live_exchange" as const } : {}),
       pricingMethod: "heuristic_fallback",
       priceStatus: opts.status,
       priceSource: opts.status === "thin_market" ? "live_comps" : "none",
@@ -1561,10 +1653,15 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       emptyReason: "exchange_unavailable",
     });
   }
-  const conv = { chaosPerDivine: rates.chaosPerDivine, chaosPerExalted: rates.chaosPerExalted };
+  const conv = {
+    chaosPerDivine: rates.chaosPerDivine,
+    chaosPerExalted: rates.chaosPerExalted,
+    ...(rates.chaosPerCurrency ? { chaosPerCurrency: rates.chaosPerCurrency } : {}),
+  };
 
   const stats = buildCompStats(lines, weights, statResolveCtx, {
     fracturedKeys: fracturedModKeys,
+    keepFluff: isUnique,
     ...(desecratedInfo ? { desecratedKeys: desecratedInfo.desecratedKeys } : {}),
   });
   keyMods = [
@@ -1620,20 +1717,37 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       ? buildCleanCraftingBaseCandidates(stats, item, headerMetrics, cleanBase, league, { isTwoModFracturedBase })
       : null;
 
+  // Uniques: read the cheapest copies first, so the ladder searches the mods that separate this copy from them.
+  const searched = new Map<string, Promise<CompLevelCacheEntry>>();
+  const searchLevel = (params: Trade2LiveSearchParams): Promise<CompLevelCacheEntry> => {
+    const key = JSON.stringify(params);
+    const pending = searched.get(key) ?? searchCompLevel(params, league, input.trade);
+    searched.set(key, pending);
+    return pending;
+  };
+  const uniqueCandidates = (picked: ReturnType<typeof pickUniqueKeyStats>) =>
+    buildUniqueLevelCandidates(
+      stats,
+      {
+        name: item.name!,
+        itemClass: item.itemClass,
+        baseType: item.baseType,
+        corrupted: item.corrupted,
+        sockets: item.sockets,
+        quality: item.quality,
+      },
+      headerMetrics,
+      league,
+      picked,
+    ).map((c) => ({ ...c, tag: "unique" as const }));
+  let uniquePick: ReturnType<typeof pickUniqueKeyStats> = null;
+  if (isUnique && stats.mods.length > 0) {
+    const reference = await searchLevel(uniqueCandidates({ variants: [], premium: [] })[0]!.params).catch(() => null);
+    uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
+  }
+
   const levelCandidates: CompLevelCandidate[] = isUnique
-    ? buildUniqueLevelCandidates(
-        stats,
-        {
-          name: item.name!,
-          itemClass: item.itemClass,
-          baseType: item.baseType,
-          corrupted: item.corrupted,
-          sockets: item.sockets,
-          quality: item.quality,
-        },
-        headerMetrics,
-        league,
-      ).map((c) => ({ ...c, tag: "unique" as const }))
+    ? uniqueCandidates(uniquePick)
     : isWaystone
       ? buildWaystoneLevelCandidates(item, league)
       : isTablet
@@ -1643,7 +1757,14 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
           : LEVELS.map((lvl, idx) => ({ lvl, idx }))
               .filter(({ lvl }) => !isJewel || lvl.mods >= 2)
               .map(({ lvl, idx }) => levelParams(stats, lvl, item, headerMetrics, league, idx))
-              .filter(({ labels }) => !isJewel || labels.length >= 2);
+              .filter(({ labels }) => !isJewel || labels.length >= 2)
+              .flatMap((c, idx) => {
+                if (!item.fractured || idx !== 2) return [c];
+                // Few identical fractures are ever listed: the same mods without the fracture still set a floor.
+                const plain = { pseudo: stats.pseudo, mods: stats.mods.map(({ fractured: _f, ...m }) => m) };
+                const floors = ([1, 2] as const).map((l) => levelParams(plain, LEVELS[l], item, headerMetrics, league, l));
+                return [c, ...floors.map((f) => ({ ...f, tag: "unfractured_floor" as const, params: { ...f.params, fractured: false } }))];
+              });
 
   const toEx = (c: number) => Math.round(c / conv.chaosPerExalted);
   const toDiv = (c: number) => {
@@ -1668,6 +1789,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   };
   let best: BestComp | null = null;
   const currentBest = (): BestComp | null => best;
+  /** Copies matched by levels too thin to price from, kept as the ceiling next to a floor price. */
+  const closeCopies: Array<{ level: number; url: string; divs: number[] }> = [];
   let dilutedFallbackRejected = false;
 
   // Dedupe identical level queries (e.g. unique/crafting-base ladders can repeat params).
@@ -1794,7 +1917,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     // Pushed synchronously before the first await, so wave entries land in candidate order.
     levels.push(report);
     try {
-      const entry = await searchCompLevel(candidate.params, league, input.trade);
+      const entry = await searchLevel(candidate.params);
       return { i, candidate, report, entry };
     } catch (err) {
       recordCompLevelError(report, err);
@@ -1816,6 +1939,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     if (entry.tradeUrl && !lastAttemptedUrl) lastAttemptedUrl = entry.tradeUrl;
     const { chaos, keptEntries, summary } = hydrateReport(report, entry);
     if (recordOnly) return { stop: false };
+    if (chaos.length > 0 && chaos.length < MIN_USABLE) closeCopies.push({ level: i, url: entry.tradeUrl, divs: chaos.map(toDiv) });
     const cur = currentBest();
     // Never let looser levels overwrite a tighter level that already meets MIN_USABLE.
     if (cur !== null && cur.report.usable >= MIN_USABLE && i > cur.level) {
@@ -2048,6 +2172,12 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   // Never mark < MIN_USABLE (1-2 comps) or level-3 (1-mod 55% standard fallback) as live_verified.
   const isLooseOneModFallback = best.tag === "standard" && best.level >= 3;
+  const uniqueKeyLabels = new Set([...(uniquePick?.variants ?? []), ...(uniquePick?.premium.slice(0, 3) ?? [])].map((s) => s.label));
+  const unmatchedMods = [
+    ...(best.tag === "unfractured_floor" ? ["fractured modifier"] : []),
+    ...keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label),
+  ];
+  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
   const rawSum = summarizeCompPrices(best.chaos);
   if (rawSum.kept < MIN_USABLE || isLooseOneModFallback) {
     const droppedSockets = socketFilterDroppedNote(best);
@@ -2124,6 +2254,15 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     }
   }
 
+  const closest = priceIsFloor ? closeCopies.find((c) => c.level < best!.level) : undefined;
+  if (closest) {
+    sellingTips.unshift(`Closest copies on sale (${closest.divs.length}) ask ${closest.divs.join(" and ")} div: ${closest.url}`);
+  }
+  if (priceIsFloor) {
+    caveat += ` This is a floor: the comps were not required to have ${unmatchedMods.join("; ")}.`;
+    sellingTips.unshift(`Worth at least this much. Comps are missing: ${unmatchedMods.join("; ")}. Start above the range and walk down.`);
+  }
+
   const droppedSockets = socketFilterDroppedNote(best);
   if (droppedSockets) {
     sellingTips.unshift(droppedSockets.tip);
@@ -2167,6 +2306,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     zeroCompFallback: false,
     confidence,
     keyMods,
+    ...(priceIsFloor ? { priceIsFloor, unmatchedMods } : {}),
+    ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),
     estimatedMinDiv: toDiv(sum.q1),

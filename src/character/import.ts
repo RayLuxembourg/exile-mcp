@@ -26,7 +26,7 @@ export interface ImportOptions { fetchImpl?: typeof fetch; cacheDir?: string }
 export class NinjaCharacterUrlError extends Error {
   constructor(url: string) {
     super(
-      `poe.ninja character/profile pages (${url}) load their data from a Cloudflare-protected, internal endpoint that exile-mcp does not call or bypass. ` +
+      `This poe.ninja page (${url}) cannot be read directly. Open the character from the builds list (poe.ninja/poe2/builds/<league>/character/<account>/<name>) and pass that link. ` +
       `Pass either the PoB export code (poe.ninja character page -> "Export to PoB"), or the raw character JSON fetched in your own browser (GET /poe2/api/... profile "model" response) as the input.`,
     );
     this.name = "NinjaCharacterUrlError";
@@ -36,6 +36,9 @@ export class NinjaCharacterUrlError extends Error {
 export const characterCacheDir = (cacheDir?: string) => join(cacheDir ?? process.env.EXILE_MCP_CACHE_DIR ?? join(homedir(), ".exile-mcp", "cache"), "characters");
 
 const NINJA_CHARACTER_URL = /^https?:\/\/(?:www\.)?poe\.ninja\/(?:poe2\/)?(?:builds\/[^?#]*\/character\/|profile\/|characters?\/)/i;
+
+/** Ladder character pages have an "open in Path of Building" link, which is the public import route used here. */
+const NINJA_BUILD_CHARACTER_URL = /^https?:\/\/(?:www\.)?poe\.ninja\/poe2\/builds\/[^/?#]+\/character\/[^/?#]+\/[^/?#]+/i;
 
 function safeUnlink(filePath: string): void {
   try {
@@ -122,9 +125,10 @@ export async function importBuild(raw: string, opts: ImportOptions = {}): Promis
   let s = raw.trim();
   if (!s) throw new Error("Empty build input.");
   if (/^https?:\/\//i.test(s)) {
-    if (NINJA_CHARACTER_URL.test(s)) throw new NinjaCharacterUrlError(s);
+    if (NINJA_CHARACTER_URL.test(s) && !NINJA_BUILD_CHARACTER_URL.test(s)) throw new NinjaCharacterUrlError(s);
     return fromUrl(s, opts);
   }
+  if (/^pob2:[/\\]*poeninja[/\\]/i.test(s)) return fromUrl(s, opts);
   if (s.length <= 512 && !s.includes("\n")) {
     const path = s.startsWith("@") ? s.slice(1).trim() : s;
     if (existsSync(path)) {

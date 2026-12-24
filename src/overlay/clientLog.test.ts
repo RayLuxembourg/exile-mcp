@@ -9,6 +9,7 @@ import {
   extractTradeWhisperMeta,
   getDefaultClientLogPaths,
   parseClientLogLine,
+  summarizeMapSession,
   type ClientLogEvent,
 } from "./clientLog.js";
 
@@ -56,6 +57,7 @@ describe("parseClientLogLine", () => {
       kind: "area_gen",
       areaLevel: 82,
       areaCode: "MapSandspit",
+      areaSeed: "123456",
       raw: debugLine,
     });
 
@@ -249,5 +251,49 @@ describe("createClientLogTailer", () => {
     } finally {
       tailer.stop();
     }
+  });
+});
+
+describe("current client log format (area code + seed + [SCENE])", () => {
+  const at = (time: string, body: string) => `2026/12/25 ${time} 1 a [DEBUG Client 1] ${body}`;
+  const LOG = [
+    at("00:00:00", 'Generating level 65 area "HideoutEstate" with seed 1'),
+    at("00:00:00", "[SCENE] Set Source [Estate Hideout]"),
+    at("00:01:00", 'Generating level 80 area "MapCaldera" with seed 111'),
+    at("00:01:00", "[SCENE] Set Source [(null)]"),
+    at("00:01:00", "[SCENE] Set Source [Caldera]"),
+    at("00:03:00", 'Generating level 81 area "Abyss_Depths1" with seed 222'),
+    at("00:03:01", "[SCENE] Set Source [Abyssal Depths]"),
+    "2026/12/25 00:04:00 1 a [INFO Client 1] : Exile has been slain.",
+    at("00:05:00", 'Generating level 65 area "HideoutEstate" with seed 1'),
+    at("00:05:00", "[SCENE] Set Source [Estate Hideout]"),
+    at("00:06:00", 'Generating level 80 area "MapCaldera" with seed 111'),
+    at("00:06:00", "[SCENE] Set Source [Caldera]"),
+    at("00:08:00", 'Generating level 65 area "HideoutEstate" with seed 1'),
+    at("00:08:00", "[SCENE] Set Source [Estate Hideout]"),
+    at("00:09:00", 'Generating level 80 area "MapHideoutFarmlands_Claimable" with seed 333'),
+    at("00:09:00", "[SCENE] Set Source [Farmlands]"),
+    at("00:12:00", 'Generating level 65 area "G_Endgame_Town" with seed 1'),
+    at("00:12:00", "[SCENE] Set Source [The Ziggurat Refuge]"),
+  ].join("\n");
+
+  it("joins portal returns and sub-areas into one map and never counts hideouts or towns", () => {
+    const s = summarizeMapSession(LOG);
+    expect(s.maps.map((m) => [m.areaCode, m.zone, m.activeSec, m.deaths, m.mechanics])).toEqual([
+      ["MapCaldera", "Caldera", 360, 1, ["abyss"]],
+      ["MapHideoutFarmlands_Claimable", "Farmlands", 180, 0, []],
+    ]);
+    expect(s.mapsPerHour).toBe(10);
+  });
+
+  it("keeps the live overlay counters in step", () => {
+    let state = createInitialClientLogState();
+    for (const line of LOG.split("\n")) {
+      const evt = parseClientLogLine(line);
+      if (evt) state = applyClientLogEvent(state, evt);
+    }
+    expect(state.totalMapsCompleted).toBe(1);
+    expect(state.lastMapSummary).toMatchObject({ zone: "Caldera", deaths: 1 });
+    expect(state.currentMap?.zone).toBe("Farmlands");
   });
 });

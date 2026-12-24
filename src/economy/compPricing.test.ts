@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parsePoe2Item } from "../crafting/parser.js";
 import { createExileMcpMcpHandler } from "../mcp/server.js";
 import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRealQuestionEval } from "../eval/real.js";
-import { clearExchangeRateCache } from "../trade/exchange.js";
+import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
-import { clearCompPriceCache, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
+import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
   extractItemHeaderMetrics,
@@ -1429,7 +1429,7 @@ describe("desecrated unique pricing (Heart of the Well Diamond Jewel)", () => {
 
     expect(out.pricingMethod).toBe("live_comps");
     expect(bodies[0].query.name).toBe("Heart of the Well");
-    const filters0: Array<{ id: string; value?: { min?: number } }> = bodies[0].query.stats[0].filters;
+    const filters0: Array<{ id: string; value?: { min?: number } }> = bodies[1].query.stats[0].filters;
     const ids = filters0.map((f) => f.id);
     // Both Desecrated Unique Modifier lines must use the `desecrated.` domain
     expect(ids).toContain("desecrated.stat_587431675");
@@ -1454,7 +1454,7 @@ describe("desecrated unique pricing (Heart of the Well Diamond Jewel)", () => {
     });
 
     expect(out.pricingMethod).toBe("live_comps");
-    const filters0: Array<{ id: string }> = bodies[0].query.stats[0].filters;
+    const filters0: Array<{ id: string }> = bodies[1].query.stats[0].filters;
     expect(filters0.map((f) => f.id)).toContain("desecrated.stat_587431675");
     expect(out.sellingTips.some((t) => /Well of Souls/i.test(t))).toBe(true);
     expect(out.caveat).toMatch(/Desecrated Suffix/i);
@@ -1665,9 +1665,13 @@ describe("Trust-2 honesty, comp integrity, and heuristic guards", () => {
     expect(out.priceStatus).toBe("no_live_comps");
     expect(out.keyMods.some((m) => m.label.includes("Completely Fake Unresolvable") && m.included === false && m.omittedReason === "unresolved_stat_id")).toBe(true);
     expect(bodies.length).toBeGreaterThanOrEqual(2);
-    for (const b of bodies) {
-      expect(b.query.filters.misc_filters.filters.fractured_item.option).toBe("true");
-    }
+    // Every level asks for the fracture except the unfractured floor.
+    const fracturedOptions = bodies.map((b) => b.query.filters.misc_filters.filters.fractured_item.option);
+    expect(fracturedOptions.filter((o) => o === "false")).toHaveLength(1);
+    // A floor that still searched fractured.* stats could never match anything.
+    const floor = bodies.find((b) => b.query.filters.misc_filters.filters.fractured_item.option === "false")!;
+    expect(floor.query.stats[0].filters.every((s: { id: string }) => !s.id.startsWith("fractured."))).toBe(true);
+    expect(fracturedOptions[0]).toBe("true");
 
     const UNCORRUPTED_WS = [
       "Item Class: Waystones",
@@ -2005,5 +2009,71 @@ describe("PoE 2 1.0.0c live item comp pricing accuracy regressions", () => {
     expect(bodies).toHaveLength(5);
     expect(bodies[0].query.type).toBe("Abyss Tablet");
     expect(bodies.map((b) => b.query.stats?.[0]?.filters?.length ?? 0)).toEqual([4, 3, 2, 1, 0]);
+  });
+});
+
+describe("unique key stats from real listings (2026-12-25)", () => {
+  const mod = (label: string, base: number) => ({ text: label, label, base });
+
+  it("treats Morior Invictus per-Socket mods as the variant, not as flat resistances", () => {
+    const mods = [
+      mod("390% increased Armour, Evasion and Energy Shield", 390),
+      mod("+14 to Spirit per Socket filled", 14),
+      mod("+11% to Chaos Resistance per Socket filled", 11),
+      mod("+10% to all Elemental Resistances per Socket filled", 10),
+    ];
+    const def = (n: number) => `${n}% increased Armour, Evasion and Energy Shield`;
+    const picked = pickUniqueKeyStats(mods, [
+      [def(300), "+13% to Chaos Resistance per Socket filled", "Hits against you have 20% reduced Critical Damage Bonus per Socket filled"],
+      [def(238), "+11 to Spirit per Socket filled", "+45 to maximum Life per Socket filled"],
+      [def(358), "9.2 Life Regeneration per second per Socket filled", "+59 to maximum Mana per Socket filled"],
+      [def(307), "+57 to maximum Life per Socket filled", "+80 to Stun Threshold per Socket filled"],
+      [def(295), "+57 to maximum Life per Socket filled", "+48 to maximum Mana per Socket filled"],
+    ])!;
+    expect(picked.variants.map((v) => v.base)).toEqual([14, 11, 10]);
+    expect(picked.premium.map((v) => v.base)).toEqual([390]);
+
+    const stats = buildCompStats(["+11% to Chaos Resistance per Socket filled", "+59 to maximum Life per Socket filled"], new Map());
+    expect(stats.pseudo).toEqual([]);
+    expect(stats.omitted.some((o) => o.omittedReason === "covered_by_pseudo")).toBe(false);
+  });
+
+  it("finds Agnar's premium rolls and ignores the ones cheap copies already have", () => {
+    const copy = (a: number, b: number, crit: number, dmg: number) => [
+      `Hits with this Weapon have ${a} to ${b} Added Cold Damage per Player Level`,
+      `+${crit}% to Critical Hit Chance`,
+      `+${dmg}% to Critical Damage Bonus`,
+      "Hits with this Weapon Penetrate 50% Cold Resistance against Frozen Enemies",
+    ];
+    const picked = pickUniqueKeyStats(
+      [
+        mod("Hits with this Weapon have 4 to 7 Added Cold Damage per Player Level", 5.5),
+        mod("+7.29% to Critical Hit Chance", 7.29),
+        mod("+17% to Critical Damage Bonus", 17),
+        mod("Hits with this Weapon Penetrate 50% Cold Resistance against Frozen Enemies", 50),
+      ],
+      [copy(2, 6, 5.22, 10), copy(3, 6, 5.82, 15), copy(2, 6, 5.54, 14), copy(2, 5, 7.19, 10), copy(2, 5, 5.35, 17)],
+    )!;
+    expect(picked.variants).toEqual([]);
+    expect(picked.premium[0]!.base).toBe(5.5);
+    expect(picked.premium.map((p) => p.base)).not.toContain(50);
+  });
+
+  it("returns null when listings carry no mod text", () => {
+    expect(pickUniqueKeyStats([mod("+17% to Critical Damage Bonus", 17)], [[], [], [], []])).toBeNull();
+  });
+});
+
+describe("poe.ninja exchange rates", () => {
+  it("converts divine-denominated values, including other listing currencies", () => {
+    const r = ninjaExchangeRatesFromResponse(
+      { core: { primary: "divine" }, lines: [{ id: "exalted", primaryValue: 0.0032 }, { id: "chaos", primaryValue: 0.04 }, { id: "mirror", primaryValue: 1959 }] },
+      "2026-12-25T00:00:00Z",
+    )!;
+    expect(r.chaosPerDivine).toBeCloseTo(25);
+    expect(r.exaltedPerDivine).toBeCloseTo(312.5);
+    expect(r.chaosPerExalted).toBeCloseTo(0.08);
+    expect(r.chaosPerCurrency!.mirror).toBeCloseTo(48975);
+    expect(ninjaExchangeRatesFromResponse({ core: { primary: "exalted" }, lines: [] }, "")).toBeNull();
   });
 });

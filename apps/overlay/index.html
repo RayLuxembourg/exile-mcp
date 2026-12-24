@@ -203,9 +203,13 @@
       border-top: 1px solid var(--border-soft);
     }
 
-    .price-main { font-family: var(--mono); font-weight: 700; font-size: 13px; color: var(--gold); }
-    .price-chaos { font-family: var(--mono); font-size: 11px; color: var(--cyan); }
-    .price-sub { font-size: 11px; color: var(--muted); }
+    .verdict-row { align-items: start; }
+    .price-main { font-weight: 650; font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--gold); }
+    .price-main small { font-size: 13px; font-weight: 500; color: var(--text); }
+    .price-main.none { font-size: 15px; color: var(--text); }
+    .price-chaos { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); }
+    .price-sub { font-size: 11.5px; margin-top: 3px; color: var(--muted); }
+    .price-sub.act { color: var(--text); }
 
     .slot-pills { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
 
@@ -661,6 +665,57 @@
         }
       }
 
+      let priceRetryTimer = null;
+
+      /** Turns a price result into what the player should read and do; never shows a guess as a price. */
+      function describePrice(live, offline) {
+        const span = (a, b) => (a === b ? `${a}` : `${a} to ${b}`);
+        const tidy = (n) => (n >= 100 ? Math.round(n).toLocaleString("en-US") : Math.round(n * 10) / 10);
+        if (!live) {
+          return { main: "Live prices are off", cls: "none", lines: [`Turn on "Live Trade2 comps" for a real price. Rough guess: ${span(offline.estimatedMinDiv ?? "?", offline.estimatedMaxDiv ?? "?")} div.`] };
+        }
+        if (live.estimatedMinDiv != null) {
+          const inDiv = live.estimatedMinDiv >= 1;
+          const chaos = live.estimatedMinChaos != null ? `${span(tidy(live.estimatedMinChaos), tidy(live.estimatedMaxChaos))} chaos` : "";
+          const n = live.comps?.count ?? 0;
+          const lines = [];
+          if (live.priceIsFloor) {
+            lines.push(`Similar items lack: ${(live.unmatchedMods || []).slice(0, 3).join("; ")}.`);
+            if (live.closestCopies) lines.push(`Closest copies ask ${live.closestCopies.askingDiv.join(" and ")} div.`);
+          }
+          if (live.recommendedStartPrice) lines.push({ act: true, text: live.estimatedMaxDiv < 0.05 ? "Not worth a trade slot." : `List it at ${live.recommendedStartPrice}.` });
+          lines.push(`${n} similar listing${n === 1 ? "" : "s"}, ${live.confidence} confidence`);
+          return {
+            prefix: live.priceIsFloor ? "at least " : "",
+            main: inDiv ? `${span(live.estimatedMinDiv, live.estimatedMaxDiv)} div` : chaos || `${span(live.estimatedMinDiv, live.estimatedMaxDiv)} div`,
+            chaos: inDiv ? chaos : "",
+            lines,
+          };
+        }
+        const limited = (live.comps?.levels || []).filter((l) => l.errorCode === "rate_limited");
+        if (limited.length) {
+          return { main: "No price yet", cls: "none", retrySec: Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1, lines: [] };
+        }
+        return { main: "Nothing similar is for sale", cls: "none", lines: ["Open the trade search and loosen a mod to compare by hand."] };
+      }
+
+      function schedulePriceRetry(data, seconds) {
+        clearInterval(priceRetryTimer);
+        if (!seconds || !data.item?.raw) return;
+        let left = seconds;
+        const show = () => {
+          const el = document.getElementById("priceRetry");
+          if (el) el.textContent = `The trade site is limiting requests. Trying again in ${left >= 60 ? `${Math.ceil(left / 60)} min` : `${left} s`}.`;
+        };
+        show();
+        priceRetryTimer = setInterval(() => {
+          left -= 1;
+          if (left > 0) return show();
+          clearInterval(priceRetryTimer);
+          inspectRawText(data.item.raw, true);
+        }, 1000);
+      }
+
       function renderInspection(data) {
         showError("");
         if (!data || !data.item) return;
@@ -687,15 +742,7 @@
         if (item.corrupted) badges.push(`<span class="badge warn">${item.sanctified ? "Sanctified" : "Corrupted"}</span>`);
 
         const activePrice = data.liveComps || price;
-        const currencyStr = activePrice.estimatedMinDiv >= 1
-          ? `${activePrice.estimatedMinDiv}–${activePrice.estimatedMaxDiv} div`
-          : `${activePrice.estimatedMinEx ?? "?"}–${activePrice.estimatedMaxEx ?? "?"} ex`;
-        const chaosStr = activePrice.estimatedMinChaos != null && activePrice.estimatedMaxChaos != null
-          ? `${activePrice.estimatedMinChaos}–${activePrice.estimatedMaxChaos} chaos`
-          : "";
-        const methodTag = data.liveComps && data.liveComps.pricingMethod === "live_comps"
-          ? `Live comps (${data.liveComps.comps?.count ?? 0})`
-          : "Offline estimate";
+        const shown = describePrice(data.liveComps, price);
 
         const modRows = (slots.classifiedMods || []).map((m) => {
           const tags = [];
@@ -723,9 +770,10 @@
           </div>
           <div class="verdict-row">
             <div>
-              <div class="price-main">${escapeHtml(currencyStr)}</div>
-              ${chaosStr ? `<div class="price-chaos">${escapeHtml(chaosStr)}</div>` : ""}
-              <div class="price-sub">${escapeHtml(methodTag)} · ${escapeHtml(activePrice.recommendedStartPrice || "")}</div>
+              <div class="price-main ${shown.cls || ""}">${shown.prefix ? `<small>${escapeHtml(shown.prefix)}</small>` : ""}${escapeHtml(shown.main)}</div>
+              ${shown.chaos ? `<div class="price-chaos">${escapeHtml(shown.chaos)}</div>` : ""}
+              ${shown.retrySec ? `<div class="price-sub" id="priceRetry"></div>` : ""}
+              ${shown.lines.map((l) => `<div class="price-sub ${l.act ? "act" : ""}">${escapeHtml(l.text ?? l)}</div>`).join("")}
             </div>
             ${activePrice.tradeSearchUrl ? `<a class="trade-link" href="${escapeHtml(activePrice.tradeSearchUrl)}" target="_blank" rel="noopener noreferrer">Trade2 ↗</a>` : ""}
           </div>
@@ -737,6 +785,8 @@
             <span id="reportAck" class="craft-meta" style="margin:0;"></span>
           </div>
         `;
+
+        schedulePriceRetry(data, shown.retrySec);
 
         const reportAck = document.getElementById("reportAck");
         document.getElementById("soldQuickBtn")?.addEventListener("click", async () => {
@@ -849,7 +899,7 @@
         }
       }
 
-      async function inspectRawText(rawText) {
+      async function inspectRawText(rawText, live = liveCompsCheck.checked) {
         if (!rawText || !rawText.trim()) return;
         const targets = targetsInput.value
           .split(",")
@@ -863,7 +913,7 @@
             body: JSON.stringify({
               rawText,
               targets,
-              liveComps: Boolean(liveCompsCheck.checked),
+              liveComps: Boolean(live),
               broadcast: false,
               source: "manual",
             }),

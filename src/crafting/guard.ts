@@ -108,6 +108,7 @@ export function guardPlan(
   plan: GuardedPlanInput,
   options: GuardPlanOptions = {},
 ): CraftPlanResult & {
+  when_full?: string;
   blocked_steps?: Array<{ step: number; action: string; reasons: string[] }>;
   unrecognized_steps?: Array<{ step: number; action: string; reasons: string[] }>;
   validation: { verdict: string; blocked: number; unrecognized: number };
@@ -169,15 +170,25 @@ export function guardPlan(
     state = next;
     return true;
   });
+  // The path shows one lucky branch. Running out of slots means "replace a mod instead", which the
+  // solver's cost already includes; any other blocked step makes the plan unusable.
+  const slotsFull = blocked.length > 0 && blocked.every((b) => b.reasons.every((r) => /none open/i.test(r)));
   const unrecognized = unrecognizedSteps.length;
+  const dead = blocked.length > 0 && !slotsFull;
   const verdict = blocked.length ? "invalid-steps-removed" : unrecognized || unverified ? "unverified-rules-used" : "valid";
   const extraNotes: string[] = [];
-  if (blocked.length) extraNotes.push(`${blocked.length} step(s) failed validation and were removed; re-plan.`);
+  if (blocked.length) extraNotes.push(`${blocked.length} step(s) failed validation and were removed${dead ? "; re-plan" : ""}.`);
   if (unrecognized) extraNotes.push(`${unrecognized} step(s) were unrecognized by the rules engine and remain unverified.`);
   return {
     ...plan,
     steps,
     recommended_strategy: blocked.length ? steps.map((s) => s.action).join(" -> ") : plan.recommended_strategy,
+    ...(dead
+      ? { reachable: false, expected_cost_exalted: null as unknown as number, trade_vs_craft: "UNPRICED" as const }
+      : {}),
+    ...(slotsFull
+      ? { when_full: "If the item is full and a target is still missing, replace an unwanted modifier: paste the item into poe2_craft_next for the best action." }
+      : {}),
     ...(blocked.length ? { blocked_steps: blocked } : {}),
     ...(unrecognized ? { unrecognized_steps: unrecognizedSteps } : {}),
     ...(extraNotes.length ? { provisional_notes: [...(plan.provisional_notes ?? []), ...extraNotes] } : {}),

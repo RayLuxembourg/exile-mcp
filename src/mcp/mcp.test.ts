@@ -1722,7 +1722,7 @@ describe("Trust-4 wiring: allow_heuristic_guess & live craft price provenance", 
     expect(bProp?.description).toMatch(/default false/i);
   });
 
-  it("stamps provenance.price_source as bundled_defaults when cache is cold and live_cached when warm on disk", async () => {
+  it("stamps provenance.price_source as bundled_defaults when cache is cold and partly_live_cached when only some prices are warm on disk", async () => {
     const prevMetaDir = process.env.EXILE_MCP_META_CACHE_DIR;
     const tempDir = mkdtempSync(join(tmpdir(), "exile-mcp-craft-price-cache-"));
     try {
@@ -1791,7 +1791,7 @@ describe("Trust-4 wiring: allow_heuristic_guess & live craft price provenance", 
       });
       const warmPlanData = (warmPlan?.result as { structuredContent?: { provenance?: { price_source?: string } } })
         .structuredContent;
-      expect(warmPlanData?.provenance?.price_source).toBe("live_cached");
+      expect(warmPlanData?.provenance?.price_source).toBe("partly_live_cached");
 
       const warmNext = await handle({
         jsonrpc: "2.0",
@@ -1804,7 +1804,7 @@ describe("Trust-4 wiring: allow_heuristic_guess & live craft price provenance", 
       });
       const warmNextData = (warmNext?.result as { structuredContent?: { provenance?: { price_source?: string } } })
         .structuredContent;
-      expect(warmNextData?.provenance?.price_source).toBe("live_cached");
+      expect(warmNextData?.provenance?.price_source).toBe("partly_live_cached");
 
       const callerPlan = await handle({
         jsonrpc: "2.0",

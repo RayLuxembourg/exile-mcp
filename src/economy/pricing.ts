@@ -673,7 +673,8 @@ export function summarizeResistances(lines: readonly string[]): ResistanceSummar
   for (const raw of lines) {
     const line = raw.replace(RES_RANGE_STRIP_RE, "");
     const m = line.match(RES_LINE_RE);
-    if (!m) continue;
+    // "+11% to Chaos Resistance per Socket filled" is a scaling mod, not a flat 11%.
+    if (!m || /\bper\b/i.test(line)) continue;
     const val = Number(m[1]);
     const what = m[2]!.toLowerCase();
     if (ALL_ELE_RES_RE.test(what)) {

@@ -20,6 +20,8 @@ export interface ClientLogEvent {
   isHideout?: boolean;
   areaCode?: string;
   areaLevel?: number;
+  /** Instance seed: the same code and seed again means the player went back into the same map. */
+  areaSeed?: string;
   character?: string;
   ascendancy?: string;
   level?: number;
@@ -34,6 +36,7 @@ export interface ActiveMapState {
   zone: string;
   areaLevel: number | null;
   areaCode: string | null;
+  areaSeed?: string | null;
   enteredAt: string;
   startedAtMs: number | null;
   deaths: number;
@@ -43,6 +46,7 @@ export interface MapRunSummary {
   zone: string;
   areaLevel: number | null;
   areaCode: string | null;
+  areaSeed?: string | null;
   enteredAt: string;
   completedAt: string;
   durationSec: number | null;
@@ -64,6 +68,7 @@ export interface ClientLogState {
   currentZone: string | null;
   areaLevel: number | null;
   areaCode: string | null;
+  areaSeed?: string | null;
   character: string | null;
   ascendancy: string | null;
   level: number | null;
@@ -108,7 +113,10 @@ export interface ClientLogTailer {
 const LOG_PREFIX_RE =
   /^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})(?:\s+\d+\s+[0-9a-f]+\s+\[[^\]]+\])?\s*(.*)$/i;
 const ZONE_ENTER_RE = /^:?\s*You have entered\s+(.+?)\.\s*$/i;
-const AREA_GEN_RE = /^:?\s*Generating level\s+(\d+)\s+area\s+"([^"]+)"/i;
+const AREA_GEN_RE = /^:?\s*Generating level\s+(\d+)\s+area\s+"([^"]+)"(?:\s+with seed\s+(\d+))?/i;
+/** Current clients log the display name of the area here instead of "You have entered". */
+const SCENE_RE = /^:?\s*\[SCENE\] Set Source \[(.+)\]\s*$/i;
+const NON_AREA_SCENE_RE = /^(?:\(.*\)|Atlas|Act \d+|Interlude.*|World Map)$/i;
 const LEVEL_UP_RE = /^:?\s*(.+?)(?:\s+\(([^)]+)\))?\s+is now level\s+(\d+)\.?\s*$/i;
 const DEATH_RE = /^:?\s*(.+?)\s+has been slain\.?\s*$/i;
 const WHISPER_IN_RE = /^:?\s*@From\s+(?:<[^>]+>\s+)?([^:]+):\s*(.*)$/i;
@@ -190,6 +198,13 @@ export function parseClientLogLine(line: string): ClientLogEvent | null {
     };
   }
 
+  const sceneMatch = body.match(SCENE_RE);
+  if (sceneMatch) {
+    const zone = sceneMatch[1]!.trim();
+    if (!zone || NON_AREA_SCENE_RE.test(zone)) return null;
+    return { timestamp, kind: "zone", zone, ...(isHideoutZone(zone) ? { isHideout: true } : {}), raw };
+  }
+
   const areaGenMatch = body.match(AREA_GEN_RE);
   if (areaGenMatch) {
     const areaLevel = Number(areaGenMatch[1]);
@@ -200,6 +215,7 @@ export function parseClientLogLine(line: string): ClientLogEvent | null {
       kind: "area_gen",
       areaLevel,
       areaCode,
+      ...(areaGenMatch[3] ? { areaSeed: areaGenMatch[3] } : {}),
       raw,
     };
   }
@@ -408,9 +424,9 @@ export function createInitialClientLogState(): ClientLogState {
 }
 
 function isMapAreaCode(areaCode: string | null | undefined, areaLevel: number | null | undefined): boolean {
-  if (typeof areaLevel === "number" && areaLevel >= 65) return true;
-  if (!areaCode) return false;
-  return /^Map/i.test(areaCode);
+  // Hideouts and towns are generated at level 65 too, so the code decides whenever there is one.
+  if (areaCode) return MAP_CODE_RE.test(areaCode);
+  return typeof areaLevel === "number" && areaLevel >= 65;
 }
 
 const MAX_TRADE_QUEUE = 20;
@@ -444,6 +460,7 @@ export function applyClientLogEvent(
           zone: state.currentMap.zone,
           areaLevel: state.currentMap.areaLevel,
           areaCode: state.currentMap.areaCode,
+          ...(state.currentMap.areaSeed ? { areaSeed: state.currentMap.areaSeed } : {}),
           enteredAt: state.currentMap.enteredAt,
           completedAt: eventTs,
           durationSec,
@@ -464,7 +481,29 @@ export function applyClientLogEvent(
         next.hideoutReturns = state.hideoutReturns + 1;
         next.lastHideoutReturnAt = eventTs;
       }
-    } else if (isMapAreaCode(state.areaCode, state.areaLevel) || !state.currentMap) {
+    } else if (
+      state.lastMapSummary?.areaSeed &&
+      !state.currentMap &&
+      state.lastMapSummary.areaSeed === state.areaSeed &&
+      state.lastMapSummary.areaCode === state.areaCode
+    ) {
+      // Back through a portal into the same instance: continue that map instead of counting a new one.
+      const last = state.lastMapSummary;
+      const maps = Math.max(0, state.totalMapsCompleted - 1);
+      next.currentMap = {
+        zone: last.zone,
+        areaLevel: last.areaLevel,
+        areaCode: last.areaCode,
+        areaSeed: last.areaSeed,
+        enteredAt: last.enteredAt,
+        startedAtMs: parseClientLogTimestampMs(last.enteredAt),
+        deaths: last.deaths,
+      };
+      next.currentMapDeaths = last.deaths;
+      next.totalMapsCompleted = maps;
+      next.deathsPerMap =
+        maps > 0 ? Math.round(((state.deathsPerMap * state.totalMapsCompleted - last.deaths) / maps) * 100) / 100 : 0;
+    } else if (isMapAreaCode(state.areaCode, state.areaLevel) || (!state.areaCode && !state.currentMap)) {
       const sameMap =
         state.currentMap &&
         state.currentMap.zone.toLowerCase() === event.zone.toLowerCase();
@@ -473,6 +512,7 @@ export function applyClientLogEvent(
           zone: event.zone,
           areaLevel: state.areaLevel,
           areaCode: state.areaCode,
+          ...(state.areaSeed ? { areaSeed: state.areaSeed } : {}),
           enteredAt: eventTs,
           startedAtMs: eventMs,
           deaths: 0,
@@ -487,7 +527,10 @@ export function applyClientLogEvent(
     next.lastHideoutReturnAt = eventTs;
   } else if (event.kind === "area_gen") {
     if (typeof event.areaLevel === "number") next.areaLevel = event.areaLevel;
-    if (event.areaCode) next.areaCode = event.areaCode;
+    if (event.areaCode) {
+      next.areaCode = event.areaCode;
+      next.areaSeed = event.areaSeed ?? null;
+    }
   } else if (event.kind === "level_up") {
     if (event.character) next.character = event.character;
     if (event.ascendancy) next.ascendancy = event.ascendancy;
@@ -733,5 +776,127 @@ export function createClientLogTailer(
       return offset;
     },
     pollNow,
+  };
+}
+
+/** One map instance, including its sub-areas and every return trip through a portal. */
+export interface MapRun {
+  areaCode: string;
+  zone: string | null;
+  areaLevel: number;
+  startedAt: string;
+  /** Seconds spent inside; hideout and town time is excluded. */
+  activeSec: number;
+  deaths: number;
+  /** League content entered from the map, read from sub-area codes. */
+  mechanics: string[];
+}
+
+export interface MapSession {
+  maps: MapRun[];
+  mapCount: number;
+  medianMapSec: number | null;
+  /** Maps per hour of wall-clock play, hideout time included; gaps over 30 minutes are not play. */
+  mapsPerHour: number | null;
+  deaths: number;
+  playedSec: number;
+}
+
+const SESSION_BREAK_SEC = 30 * 60;
+const MAP_CODE_RE = /^Map(?!.*Town)|^ExpeditionLogBook_/i;
+const SUB_AREA_MECHANICS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^Abyss_(?:Depths|Boss)/i, "abyss"],
+  [/^ExpeditionSubArea/i, "expedition"],
+  [/^Delirium/i, "delirium"],
+  [/^Breach/i, "breach"],
+];
+
+const MIN_PACE_MAPS = 10;
+const PACE_MAPS = 40;
+
+/** Pace over the latest maps, or null when the log holds too few to trust. */
+export function recentMapPace(logText: string): { maps_per_hour: number; maps: number; median_map_sec: number | null; deaths_per_map: number } | null {
+  const all = summarizeMapSession(logText).maps;
+  if (all.length < MIN_PACE_MAPS) return null;
+  const from = all[Math.max(0, all.length - PACE_MAPS)]!.startedAt;
+  const start = logText.indexOf(from);
+  const recent = summarizeMapSession(start > 0 ? logText.slice(start) : logText);
+  if (recent.mapsPerHour === null) return null;
+  return {
+    maps_per_hour: recent.mapsPerHour,
+    maps: recent.mapCount,
+    median_map_sec: recent.medianMapSec,
+    deaths_per_map: Math.round((recent.maps.reduce((n, m) => n + m.deaths, 0) / recent.mapCount) * 100) / 100,
+  };
+}
+
+/** Rebuilds every map run from `Client.txt` text by area code and instance seed. */
+export function summarizeMapSession(logText: string): MapSession {
+  const runs = new Map<string, MapRun>();
+  let current: MapRun | null = null;
+  let lastMap: MapRun | null = null;
+  let enteredMs: number | null = null;
+  let previousMs: number | null = null;
+  let playedSec = 0;
+  let deaths = 0;
+  let needsName = false;
+
+  for (const line of logText.split(/\r?\n/)) {
+    const evt = parseClientLogLine(line);
+    if (!evt) continue;
+    const ms = parseClientLogTimestampMs(evt.timestamp);
+    if (ms !== null) {
+      const gap = previousMs === null ? 0 : (ms - previousMs) / 1000;
+      if (gap > 0 && gap <= SESSION_BREAK_SEC) playedSec += gap;
+      else if (gap > SESSION_BREAK_SEC && enteredMs !== null) enteredMs += gap * 1000;
+      previousMs = ms;
+    }
+    if (evt.kind === "death") {
+      deaths += 1;
+      if (current) current.deaths += 1;
+    } else if (evt.kind === "zone" && needsName && current && !evt.isHideout) {
+      current.zone = evt.zone ?? null;
+      needsName = false;
+    } else if (evt.kind === "area_gen" && evt.areaCode) {
+      if (current && ms !== null && enteredMs !== null) current.activeSec += Math.max(0, Math.round((ms - enteredMs) / 1000));
+      const mechanic = SUB_AREA_MECHANICS.find(([re]) => re.test(evt.areaCode!))?.[1];
+      needsName = false;
+      if (MAP_CODE_RE.test(evt.areaCode)) {
+        const key = `${evt.areaCode}|${evt.areaSeed ?? evt.timestamp}`;
+        const known = runs.get(key);
+        current = known ?? {
+          areaCode: evt.areaCode,
+          zone: null,
+          areaLevel: evt.areaLevel ?? 0,
+          startedAt: evt.timestamp,
+          activeSec: 0,
+          deaths: 0,
+          mechanics: /^ExpeditionLogBook_/i.test(evt.areaCode) ? ["expedition"] : [],
+        };
+        if (!known) {
+          runs.set(key, current);
+          needsName = true;
+        }
+        lastMap = current;
+      } else if (mechanic && lastMap) {
+        current = lastMap;
+        if (!current.mechanics.includes(mechanic)) current.mechanics.push(mechanic);
+      } else {
+        current = null;
+      }
+      enteredMs = current ? ms : null;
+    }
+  }
+  if (current && previousMs !== null && enteredMs !== null) current.activeSec += Math.max(0, Math.round((previousMs - enteredMs) / 1000));
+
+  const maps = [...runs.values()];
+  const times = maps.map((m) => m.activeSec).filter((t) => t > 0).sort((a, b) => a - b);
+  return {
+    maps,
+    mapCount: maps.length,
+    medianMapSec: times.length ? times[Math.floor(times.length / 2)]! : null,
+    mapsPerHour: maps.length > 0 && playedSec >= 600 ? Math.round((maps.length / (playedSec / 3600)) * 10) / 10 : null,
+    deaths,
+    playedSec: Math.round(playedSec),
   };
 }

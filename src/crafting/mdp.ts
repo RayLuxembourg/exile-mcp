@@ -116,6 +116,8 @@ export interface CraftPlanStepRejectedAlt {
 }
 
 export interface CraftPlanStepExtended extends CraftPlanStep {
+  /** Expected total spend on this step including repeats and recovery; `cost_exalted` is one try. */
+  expected_spend_ex?: number;
   is_union_step?: boolean;
   primary_target_hit_prob?: number;
   per_target_hit_probs?: Record<string, number>;
@@ -1163,6 +1165,8 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
         step: idx + 1,
         action: stepAction,
         cost_exalted: Math.round(pStep.costEx * 10) / 10,
+        expected_spend_ex:
+          Math.round(Math.max(0, pStep.expectedRemainingEx - (ssp.principalPath[idx + 1]?.expectedRemainingEx ?? 0)) * 10) / 10,
         hit_prob: Math.round(pStep.hitProb * 10000) / 10000,
         ...(pStep.isUnionStep ? { is_union_step: true } : {}),
         ...(pStep.primaryTargetHitProb !== undefined ? { primary_target_hit_prob: pStep.primaryTargetHitProb } : {}),
@@ -1201,7 +1205,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
             /Transmutation|Augmentation|Regal|Exalt|Essence/i.test(part),
           ).length - act.split(/\s*->\s*/).filter((part) => /Annulment/i.test(part)).length;
           nonDesSoFar += Math.max(0, adds + (/Alchemy/i.test(act) ? 3 : 0));
-          if (nonDesSoFar >= 4 && i < steps.length - 1) return i + 1;
+          if (nonDesSoFar >= Math.max(4, nonDesCount) && i < steps.length - 1) return i + 1;
         }
         return -1;
       })();

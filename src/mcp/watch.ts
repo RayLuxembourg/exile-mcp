@@ -70,7 +70,7 @@ function computeRateLimitBackoffMs(
 
 /**
  * Fast, strict detector for in-game Path of Exile 2 `Ctrl+C` / `Ctrl+Alt+C` item tooltips.
- * Requires `Item Class:` as the first non-empty line, a valid `Rarity:` header line,
+ * Requires `Item Class:` or `Rarity:` as the first non-empty line, a valid `Rarity:` header line,
  * a `--------` section separator, and size <= 64 KiB.
  */
 export function isPoe2ItemClipboardText(text: string): boolean {
@@ -78,9 +78,10 @@ export function isPoe2ItemClipboardText(text: string): boolean {
   if (Buffer.byteLength(text, "utf8") > MAX_ITEM_TEXT_BYTES) return false;
 
   const lines = normalizeClipboardText(text).split("\n");
-  if (lines.length === 0 || !ITEM_CLASS_RE.test(lines[0]!.trim())) return false;
+  const first = lines[0]?.trim() ?? "";
+  let hasRarity = RARITY_RE.test(first);
+  if (!hasRarity && !ITEM_CLASS_RE.test(first)) return false;
 
-  let hasRarity = false;
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line) continue;

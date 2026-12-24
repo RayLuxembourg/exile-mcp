@@ -1406,9 +1406,13 @@ function evaluateEssenceTierSatisfaction(
   if (minTier != null && maxTier != null) {
     if (pool) {
       const tokens = getQueryTokens(query);
-      const matchingPoolTiers = pool.tiers.filter(
+      const anyPoolTiers = pool.tiers.filter(
         (t) => (!t.influence || t.influence === "Base") && matchesTargetMod(t, rest, { ignoreMinNumeric: true }),
       );
+      // Hybrid and "% increased" tiers match the same words but roll on another scale.
+      const shape = (s: string) => s.toLowerCase().replace(/\([\d.]+-[\d.]+\)|[\d.]+/g, "#").replace(/\s+/g, " ").trim();
+      const sameShape = anyPoolTiers.filter((t) => t.ranges?.length === 1 && t.ranges[0]!.text && shape(t.ranges[0]!.text) === shape(rule.modText));
+      const matchingPoolTiers = sameShape.length > 0 ? sameShape : anyPoolTiers;
       const qualifyingPoolTiers = matchingPoolTiers.filter((t) => t.tier >= minTier && t.tier <= maxTier);
       const tiersWithRanges = qualifyingPoolTiers.filter((t) => t.ranges && t.ranges.length > 0);
       if (tiersWithRanges.length > 0) {

@@ -84,9 +84,24 @@ describe("character import", () => {
     expect(richXml).toContain('<Socket nodeId="26725"');
   });
 
-  it("tells the agent what to pass instead of a poe.ninja character URL", async () => {
+  it("imports a poe.ninja ladder character through the Path of Building link", async () => {
+    const asked: string[] = [];
+    const fetchImpl = (async (u: string) => {
+      asked.push(String(u));
+      return new Response("not a code", { status: 200 });
+    }) as unknown as typeof fetch;
+    const cacheDir = mkdtempSync(join(tmpdir(), "ninja-link-"));
+    for (const link of [
+      "https://poe.ninja/poe2/builds/forbiddenrites/character/acct-1234/Name?i=0",
+      "pob2://poeninja/overview/code?account=acct-1234&name=Name&overview=forbiddenrites",
+    ]) {
+      await expect(importBuild(link, { fetchImpl, cacheDir })).rejects.toThrow(/no build code/);
+    }
+    expect(new Set(asked)).toEqual(new Set(["https://poe.ninja/poe2/pob/raw/overview/code?account=acct-1234&name=Name&overview=forbiddenrites"]));
+  });
+
+  it("tells the agent what to pass instead of a poe.ninja profile URL", async () => {
     for (const url of [
-      "https://poe.ninja/poe2/builds/forbiddenrites/character/acct-1234/Name",
       "https://poe.ninja/poe2/profile/acct-1234/character/Name",
     ]) {
       await expect(importBuild(url)).rejects.toThrow(NinjaCharacterUrlError);

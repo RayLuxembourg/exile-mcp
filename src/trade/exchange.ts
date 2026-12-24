@@ -9,8 +9,10 @@ export interface ExchangeRates {
   chaosPerDivine: number | null;
   chaosPerExalted: number | null;
   exaltedPerDivine: number | null;
-  source: "trade2_exchange" | "partial" | "unavailable";
+  source: "poe_ninja" | "trade2_exchange" | "partial" | "unavailable";
   fetchedAt: string;
+  /** Chaos value of every other listed currency, keyed by Trade2 currency id (`mirror`, `annul`, ...). */
+  chaosPerCurrency?: Record<string, number>;
 }
 
 const RATE_TTL_MS = 5 * 60_000;
@@ -135,11 +137,55 @@ export async function fetchDirectExPerDivine(
   }
 }
 
-/** Fetches chaos/exalted/divine rates from the Trade2 Currency Exchange; never throws (returns "unavailable"). */
+/**
+ * Volume-weighted in-game Currency Exchange rates from poe.ninja. Trade2's own exchange endpoint sorts the best
+ * offers first, so bait listings skew it badly (44 ex per div against a traded 311 on 2026-12-25).
+ */
+async function fetchNinjaExchangeRates(league: string, opts: Trade2SearchOptions): Promise<ExchangeRates | null> {
+  try {
+    const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=Currency`;
+    const res = await (opts.fetchImpl ?? fetch)(url, {
+      headers: { accept: "application/json", "user-agent": resolveUserAgent(opts.userAgent) },
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) return null;
+    const json = await readResponseJsonWithCap<unknown>(res, undefined, "poe.ninja exchange");
+    return ninjaExchangeRatesFromResponse(json, new Date((opts.nowImpl ?? Date.now)()).toISOString());
+  } catch {
+    return null;
+  }
+}
+
+/** Parses a poe.ninja exchange overview whose `primaryValue` is in divines; null when chaos or exalted is missing. */
+export function ninjaExchangeRatesFromResponse(json: unknown, fetchedAt: string): ExchangeRates | null {
+  const body = json as { core?: { primary?: string }; lines?: Array<{ id?: string; primaryValue?: number }> } | null;
+  if (body?.core?.primary !== "divine" || !Array.isArray(body.lines)) return null;
+  const divValue = new Map<string, number>();
+  for (const l of body.lines) {
+    if (typeof l?.id === "string" && typeof l.primaryValue === "number" && l.primaryValue > 0) divValue.set(l.id, l.primaryValue);
+  }
+  const chaos = divValue.get("chaos");
+  const exalted = divValue.get("exalted");
+  if (!chaos || !exalted) return null;
+  return {
+    chaosPerDivine: 1 / chaos,
+    chaosPerExalted: exalted / chaos,
+    exaltedPerDivine: 1 / exalted,
+    source: "poe_ninja",
+    fetchedAt,
+    chaosPerCurrency: Object.fromEntries([...divValue].map(([id, v]) => [id, v / chaos])),
+  };
+}
+
+/**
+ * Fetches chaos/exalted/divine rates: poe.ninja first, then the Trade2 Currency Exchange.
+ * Never throws (returns "unavailable"). A caller-supplied `fetchImpl` only sees the Trade2 requests.
+ */
 export async function fetchExchangeRates(league: string, opts: Trade2SearchOptions = {}): Promise<ExchangeRates> {
   const nowImpl = opts.nowImpl ?? Date.now;
   const now = nowImpl();
-  const diskKey = league.trim().toLowerCase();
+  // "v2": older versions share this cache folder and stored rates skewed by bait offers.
+  const diskKey = `v2:${league.trim().toLowerCase()}`;
   const skipCacheRead = Boolean(opts.bypassCache || opts.noCache);
   const skipCacheWrite = Boolean(opts.noCache);
 
@@ -165,15 +211,16 @@ export async function fetchExchangeRates(league: string, opts: Trade2SearchOptio
   }
 
   const run = async (): Promise<ExchangeRates> => {
+    const ninja = opts.fetchImpl ? null : await fetchNinjaExchangeRates(league, opts);
     let chaosPerDivine: number | null = null;
     let chaosPerExalted: number | null = null;
-    try {
+    if (!ninja) try {
       chaosPerDivine = await fetchPair(league, "chaos", "divine", opts);
       chaosPerExalted = await fetchPair(league, "chaos", "exalted", opts);
     } catch {
       // rate limit / network: fall through with whatever we have
     }
-    const rates: ExchangeRates = {
+    const rates: ExchangeRates = ninja ?? {
       chaosPerDivine,
       chaosPerExalted,
       exaltedPerDivine: chaosPerDivine && chaosPerExalted ? chaosPerDivine / chaosPerExalted : null,

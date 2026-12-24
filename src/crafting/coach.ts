@@ -16,6 +16,8 @@ export interface CoachStep {
   action: string;
   hit_prob: number | null;
   cost_ex: number | null;
+  /** Whether `cost_ex` covers finishing the whole craft or a single try of this action. */
+  cost_basis: "whole_craft_expected" | "one_try";
   cost_div: number | null;
   risk: string;
   validation: { status: "ok" | "unrecognized"; reasons: string[]; risks: StepRisk[] };
@@ -87,17 +89,19 @@ export function runCraftCoach(input: CraftCoachInput): CraftCoachResult {
     return { blocked: null, validation: { status: r.status, reasons: r.reasons, risks: r.risks } };
   };
 
-  const candidates: Array<{ action: string; hit_prob: number | null; cost_ex: number | null; risk: string }> = [
+  const candidates: Array<{ action: string; hit_prob: number | null; cost_ex: number | null; cost_basis: "whole_craft_expected" | "one_try"; risk: string }> = [
     {
       action: advice.recommended_action,
       hit_prob: advice.next_step_hit_prob,
       cost_ex: advice.expected_remaining_exalted,
+      cost_basis: "whole_craft_expected",
       risk: advice.collateral_risk,
     },
     ...advice.alternatives.slice(0, 3).map((a) => ({
       action: a.action,
       hit_prob: a.hit_prob,
       cost_ex: a.cost_exalted,
+      cost_basis: "one_try" as const,
       risk: a.risk,
     })),
   ];
@@ -115,7 +119,7 @@ export function runCraftCoach(input: CraftCoachInput): CraftCoachResult {
   for (const a of advice.alternatives.slice(3)) {
     const { blocked: b, validation } = check(a.action);
     if (b) blocked.push(b);
-    else valid.push({ action: a.action, hit_prob: a.hit_prob, cost_ex: a.cost_exalted, cost_div: toDiv(a.cost_exalted), risk: a.risk, validation });
+    else valid.push({ action: a.action, hit_prob: a.hit_prob, cost_ex: a.cost_exalted, cost_basis: "one_try", cost_div: toDiv(a.cost_exalted), risk: a.risk, validation });
   }
 
   const [recommended = null, ...alternatives] = valid;

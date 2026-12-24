@@ -1,3 +1,4 @@
+import { DEFAULT_EX_PER_CHAOS, DEFAULT_EX_PER_DIV } from "../economy/divineRate.js";
 import { priceItemBatch, type BatchPriceResult } from "../economy/batchPricing.js";
 import { readResponseTextWithCap } from "../net/httpLimits.js";
 import { resolveUserAgent } from "../net/userAgent.js";
@@ -215,8 +216,8 @@ export function computeLiquidWealth(
     else if (/\bdivine orb\b/.test(label)) divine += qty;
   }
 
-  const exPerDiv = rates?.exaltedPerDivine && rates.exaltedPerDivine > 0 ? rates.exaltedPerDivine : 180;
-  const chaosPerDiv = rates?.chaosPerDivine && rates.chaosPerDivine > 0 ? rates.chaosPerDivine : 60;
+  const exPerDiv = rates?.exaltedPerDivine && rates.exaltedPerDivine > 0 ? rates.exaltedPerDivine : DEFAULT_EX_PER_DIV;
+  const chaosPerDiv = rates?.chaosPerDivine && rates.chaosPerDivine > 0 ? rates.chaosPerDivine : DEFAULT_EX_PER_DIV / DEFAULT_EX_PER_CHAOS;
   const totalLiquidDiv = Math.round((divine + exalted / exPerDiv + chaos / chaosPerDiv) * 100) / 100;
 
   return { exalted, chaos, divine, totalLiquidDiv };

@@ -133,10 +133,10 @@ describe("isPoe2ItemClipboardText", () => {
     expect(isPoe2ItemClipboardText("Hello world, this is normal text")).toBe(false);
     expect(isPoe2ItemClipboardText('{"Item Class": "Rings", "Rarity": "Rare"}')).toBe(false);
 
-    // Missing Item Class
+    // Some copies start at "Rarity:" with no "Item Class:" line
     expect(
       isPoe2ItemClipboardText("Rarity: Rare\nMorbid Coil\nGold Ring\n--------\nItem Level: 82"),
-    ).toBe(false);
+    ).toBe(true);
 
     // Missing Rarity
     expect(
