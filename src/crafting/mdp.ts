@@ -35,6 +35,7 @@ import { describeRestart3To1Recovery, effectiveBailoutCostEx } from "./recovery.
 import { DEFAULT_FLUX_PRICES_EX } from "./flux.js";
 import {
   CRAFT_PRICE_METADATA,
+  getBoneFamily,
   getBoneName,
   getBonePriceEx,
   getCatalystUnitPriceEx,
@@ -1209,7 +1210,9 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
         }
         return -1;
       })();
-      if (insertAt >= 1) {
+      // The lock odds hold only if the item carries exactly that many wanted modifiers at this point.
+      const locked = insertAt >= 1 ? steps[insertAt - 1]!.recovery?.onHit?.match(/\((\d+)P\/(\d+)S/) : null;
+      if (insertAt >= 1 && (!locked || Number(locked[1]) + Number(locked[2]) === keeperCount)) {
         steps.splice(insertAt, 0, {
           step: insertAt + 1,
           action: `Fracturing Orb (requires >= ${nonDesCount} fracturable modifiers; locks 1 random mod)`,
@@ -1228,6 +1231,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
         });
         steps.forEach((s, i) => {
           s.step = i + 1;
+          if (i > insertAt && s.recovery?.onHit) s.recovery.onHit = s.recovery.onHit.replace(/Proceed to step \d+/, `Proceed to step ${i + 2}`);
         });
       } else {
         sspNotes.push(
@@ -1509,7 +1513,8 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
           includeFlux: input.includeFlux,
           includeVoidFlux: input.includeVoidFlux,
           includeFracturingOrb: input.includeFracturingOrb,
-          includeDesecrate: input.includeDesecrate,
+          // An item holds one Desecrated modifier, and the finisher adds it.
+          includeDesecrate: false,
         });
         if (!baseSsp) continue;
 
@@ -1526,7 +1531,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
             ? prices.sinistralNecromancyEx
             : prices.dextralNecromancyEx
           : 0;
-        const boneTiers: Array<"preserved" | "ancient"> = opts.budgetOnly ? ["preserved"] : ["preserved", "ancient"];
+        const boneTiers: Array<"preserved" | "ancient"> = opts.budgetOnly || getBoneFamily(input.pool.itemClass) === "cranium" ? ["preserved"] : ["preserved", "ancient"];
         const echoOpts: boolean[] = opts.budgetOnly
           ? [false]
           : opts.preferEchoes
@@ -1908,7 +1913,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
 
   // Evaluate SSP MDP + Desecrate finisher hybrid when Desecrated-only target or as fallback
   const hybridDesecratePlan =
-    desecrateOnlyIndices.length === 1 || (!ssp && activeTargets.length >= 2 && activeTargets.length <= 6)
+    desecrateOnlyIndices.length === 1 || (input.includeDesecrate !== false && activeTargets.length >= 2 && activeTargets.length <= 6)
       ? solveHybridBasePlusDesecrate({ simCount: sims, seedOffset: 0 })
       : null;
 
@@ -1916,7 +1921,6 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
     const built = buildSspPlanParts(ssp, sims, 0);
     if (built.reachable !== false) {
       if (
-        desecrateOnlyIndices.length === 1 &&
         hybridDesecratePlan &&
         hybridDesecratePlan.reachable !== false &&
         hybridDesecratePlan.expected_cost_exalted < built.expected_cost_exalted

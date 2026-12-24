@@ -94,6 +94,15 @@ function recordCompLevelError(report: CompLevelReport, err: unknown): void {
   }
 }
 
+/** Stats where one point is a different item: +3 levels is never comparable to +2. */
+const WHOLE_STEP_RE = /\bto Level of\b|\badditional (?:Arrow|Projectile)|\bto Limit\b|\bCharm Slot/i;
+
+/** Lowest roll a comparable listing may have. */
+function minRoll(c: CompStat, factor: number, precision = 1): number {
+  if (WHOLE_STEP_RE.test(`${c.text ?? ""} ${c.label}`)) return c.base!;
+  return Math.floor(c.base! * factor * precision) / precision;
+}
+
 export type CompPriceResult = Omit<
   ZeroCompPriceEstimate,
   | "pricingMethod"
@@ -555,7 +564,7 @@ function buildTabletLevelCandidates(
   const makeStats = (slice: CompStat[], factor: number) =>
     slice.map((c) => ({
       ...(c.id ? { id: c.id } : { text: c.text }),
-      ...(c.base ? { min: Math.max(1, Math.floor(c.base * factor)) } : {}),
+      ...(c.base ? { min: Math.max(1, minRoll(c, factor)) } : {}),
     }));
 
   const candidates: CompLevelCandidate[] = [];
@@ -839,7 +848,7 @@ function levelParams(
       fractured: Boolean(item.fractured),
       stats: chosen.map((c) => ({
         ...(c.id ? { id: c.id } : { text: c.text }),
-        ...(c.base ? { min: Math.floor(c.base * (c.isRange ? lvl.rangeFactor : lvl.factor)) } : {}),
+        ...(c.base ? { min: minRoll(c, c.isRange ? lvl.rangeFactor : lvl.factor) } : {}),
         ...(c.fractured && !c.id ? { fractured: true } : {}),
         ...(c.desecrated && !c.id ? { desecrated: true } : {}),
       })),
@@ -901,7 +910,7 @@ function buildCleanCraftingBaseCandidates(
   const makeStats = (slice: CompStat[], factor: number, rangeFactor: number, statOpts?: { markFractured?: boolean }) =>
     slice.map((c) => ({
       ...(c.id ? { id: c.id } : { text: c.text }),
-      ...(c.base ? { min: Math.floor(c.base * (c.isRange ? rangeFactor : factor)) } : {}),
+      ...(c.base ? { min: minRoll(c, c.isRange ? rangeFactor : factor) } : {}),
       ...(statOpts?.markFractured && c.fractured && !c.id ? { fractured: true } : {}),
     }));
 
@@ -1144,7 +1153,7 @@ function buildUniqueLevelCandidates(
       labels: slice.map((c) => c.label),
       stats: slice.map((c) => ({
         ...(c.id ? { id: c.id } : { text: c.text }),
-        ...(c.base ? { min: Math.floor(c.base * factor) } : {}),
+        ...(c.base ? { min: minRoll(c, factor) } : {}),
         ...(c.desecrated && !c.id ? { desecrated: true } : {}),
       })),
     };
@@ -1171,7 +1180,7 @@ function buildUniqueLevelCandidates(
           ...extra,
           stats: chosen.map(({ c, factor }) => ({
             ...(c.id ? { id: c.id } : { text: c.text }),
-            ...(c.base && factor != null ? { min: Math.floor(c.base * factor * 10) / 10 } : {}),
+            ...(c.base && factor != null ? { min: minRoll(c, factor, 10) } : {}),
             ...(c.desecrated && !c.id ? { desecrated: true } : {}),
           })),
         },

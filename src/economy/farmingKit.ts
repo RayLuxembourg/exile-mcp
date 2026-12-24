@@ -6,6 +6,7 @@ import {
   type Trade2SearchParams,
 } from "../trade/url.js";
 import { POE2_FARMING_STRATEGIES, type FarmingStrategy } from "./strategies.js";
+import { FARM_RECIPES } from "./farmPlanner.js";
 import {
   CASTLE_WAYSTONE_REWARD_SCALING_DISCLOSURE,
   CASTLE_WAYSTONE_REWARD_SCALING_STATUS,
@@ -342,6 +343,9 @@ function resolveFarmingKitPreset(raw: string): FarmingKitPresetId {
   if (normalized.includes("ritual") || normalized.includes("audience") || normalized.includes("king")) return "ritual";
   if (normalized.includes("delir") || normalized.includes("simulac") || normalized.includes("emotion")) return "delirium";
 
+  if (POE2_FARMING_STRATEGIES.some((s) => s.id === raw.trim()) || FARM_RECIPES.some((r) => r.id === raw.trim())) {
+    throw new Error(`"${raw}" has no search kit yet. Its setup and shopping list are in poe2_farming_strategy with live: true.`);
+  }
   throw new Error(
     `Unknown farming kit strategy "${raw}". Supported presets: ${Object.keys(PRESET_SPECS).join(", ")}.`,
   );

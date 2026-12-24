@@ -287,6 +287,7 @@ const SCOUT_DIRECT_PRICE_MAP: ReadonlyArray<{
   { pattern: /^omen of dextral crystallisation$/i, key: "dextralCrystallisationEx" },
   { pattern: /^preserved collarbone$/i, key: "preservedCollarboneEx" },
   { pattern: /^preserved rib$/i, key: "preservedRibEx" },
+  { pattern: /^preserved cranium$/i, key: "preservedCraniumEx" },
   { pattern: /^preserved jawbone$/i, key: "preservedJawboneEx" },
   { pattern: /^ancient collarbone$/i, key: "ancientCollarboneEx" },
   { pattern: /^ancient rib$/i, key: "ancientRibEx" },

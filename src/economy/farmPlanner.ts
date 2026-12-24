@@ -296,8 +296,9 @@ const EXCHANGE_CATEGORIES = new Set<string>(["currency", "ritual", "abyss", "fra
 const CONFLICT_RATIO = 2.5;
 /** Share of the listed price kept after undercutting and exchange spread. */
 const SELL_FACTOR = 0.9;
-const BANKROLL_RUNS = 20;
-/** Typical author pace on map farms; own pace against it scales boss runs too. */
+/** Session lengths to budget for, longest first; a small budget gets a shorter session. */
+const BANKROLL_RUNS = [20, 10, 5, 1] as const;
+/** Typical author pace on map farms; own pace against it scales every farm. */
 const AUTHOR_MAPS_PER_HOUR = 9.1;
 /** Divines are what profit is counted in, so they carry no selling loss. */
 const sellFactor = (item: string) => (item === "Divine Orb" ? 1 : SELL_FACTOR);
@@ -388,9 +389,11 @@ export interface RankedFarm {
   profit_div_per_hour: number;
   profit_div_per_hour_range: [number, number];
   runs_per_hour: number;
-  pace_source: "your_log" | "author" | "author_scaled_to_your_log";
+  pace_source: "author" | "author_scaled_to_your_log";
   cost_div_per_run: number;
+  /** Whole items to buy for `bankroll_runs` runs, at current prices. */
   bankroll_div: number;
+  bankroll_runs: number;
   sample: string;
   your_runs: number;
   /** Largest single source of income; the farm stands or falls with its price. */
@@ -418,7 +421,7 @@ const round = (n: number, digits = 2) => Math.round(n * 10 ** digits) / 10 ** di
 export function rankFarms(input: {
   prices: LivePriceBook;
   budgetDiv?: number;
-  /** Own maps per hour from `Client.txt`; replaces the author's pace for map farms. */
+  /** Own maps per hour from `Client.txt`; scales each author's pace, so quick farms stay quick. */
   ownMapsPerHour?: number | null;
   sessions?: readonly FarmSession[];
   recipes?: readonly FarmRecipe[];
@@ -447,13 +450,27 @@ export function rankFarms(input: {
       own.reduce((n, s) => n + (Object.entries(s.loot).find(([k]) => k.toLowerCase() === item.toLowerCase())?.[1] ?? 0), 0);
 
     const inputs = recipe.inputs.map(([item, qty, snap]) => ({ item, qty, ...priceOf(item, snap) }));
-    const cost = inputs.reduce((n, i) => n + i.qty * i.div, 0);
+    const guideCost = inputs.reduce((n, i) => n + i.qty * i.div, 0);
+    const cost = (guideCost * recipe.sampleRuns + own.reduce((n, s) => n + (s.spentDiv ?? guideCost * s.runs), 0)) / runs;
     const drops = recipe.drops.map(([item, count, snap]) => {
       const price = priceOf(item, snap);
       const total = count + ownCount(item);
       const each = price.div * sellFactor(item);
       return { item, ...price, perRun: (total / runs) * each, variance: (total * each * each) / (runs * runs), rate: total / runs };
     });
+    // Loot the guide never lists still counts as income from the player's own runs.
+    const listed = new Set(recipe.drops.map(([item]) => item.toLowerCase()));
+    const extra = new Map<string, number>();
+    for (const s of own) for (const [k, n] of Object.entries(s.loot)) if (!listed.has(k.toLowerCase())) extra.set(k, (extra.get(k) ?? 0) + n);
+    for (const [item, count] of extra) {
+      const live = prices.get(item);
+      if (!live) {
+        warnings.push(`${item} from your log has no live price and is not counted.`);
+        continue;
+      }
+      const each = live.div * sellFactor(/^divine orb$/i.test(item) ? "Divine Orb" : item);
+      drops.push({ item, div: live.div, source: "live", perRun: (count / runs) * each, variance: (count * each * each) / (runs * runs), rate: count / runs });
+    }
     const income = drops.reduce((n, d) => n + d.perRun, 0);
     const stderr = Math.sqrt(drops.reduce((n, d) => n + d.variance, 0));
     const profit = income - cost;
@@ -462,18 +479,18 @@ export function rankFarms(input: {
     const pace =
       ownPace === null
         ? recipe.runsPerHour
-        : recipe.kind === "map"
-          ? ownPace
-          : round(recipe.runsPerHour * Math.min(1, ownPace / AUTHOR_MAPS_PER_HOUR), 1);
-    const bankroll = cost * BANKROLL_RUNS;
+        : round(recipe.runsPerHour * (recipe.kind === "map" ? ownPace / AUTHOR_MAPS_PER_HOUR : Math.min(1, ownPace / AUTHOR_MAPS_PER_HOUR)), 1);
+    const buyFor = (n: number) => inputs.map((i) => ({ ...i, quantity: Math.ceil(round(i.qty * n, 6)) }));
+    const listCost = (n: number) => buyFor(n).reduce((sum, i) => sum + i.quantity * i.div, 0);
+    const bankrollRuns = BANKROLL_RUNS.find((n) => input.budgetDiv == null || listCost(n) <= input.budgetDiv);
     const top = drops.reduce((a, b) => (b.perRun > a.perRun ? b : a));
 
     if (profit <= 0) {
       excluded.push({ id: recipe.id, name: recipe.name, reason: `Loses ${round(-profit)} div per run at current prices` });
       continue;
     }
-    if (input.budgetDiv != null && bankroll > input.budgetDiv) {
-      excluded.push({ id: recipe.id, name: recipe.name, reason: `Needs about ${round(bankroll, 1)} div for ${BANKROLL_RUNS} runs; your budget is ${input.budgetDiv} div` });
+    if (bankrollRuns === undefined) {
+      excluded.push({ id: recipe.id, name: recipe.name, reason: `One run needs ${round(listCost(1), 1)} div of whole items; your budget is ${input.budgetDiv} div` });
       continue;
     }
 
@@ -494,9 +511,10 @@ export function rankFarms(input: {
       profit_div_per_hour: round(profit * pace, 1),
       profit_div_per_hour_range: [round((profit - stderr) * pace, 1), round((profit + stderr) * pace, 1)],
       runs_per_hour: pace,
-      pace_source: ownPace === null ? "author" : recipe.kind === "map" ? "your_log" : "author_scaled_to_your_log",
+      pace_source: ownPace === null ? "author" : "author_scaled_to_your_log",
       cost_div_per_run: round(cost),
-      bankroll_div: round(bankroll, 1),
+      bankroll_div: round(listCost(bankrollRuns), 1),
+      bankroll_runs: bankrollRuns,
       sample: `${recipe.sampleRuns} ${recipe.sampleType} runs`,
       your_runs: ownRuns,
       depends_on: {
@@ -505,7 +523,7 @@ export function rankFarms(input: {
         price_div: round(top.div),
         break_even_price_div: breakEven > 0 ? round(breakEven) : null,
       },
-      shopping_list: inputs.map((i) => ({ item: i.item, quantity: Math.ceil(round(i.qty * BANKROLL_RUNS, 6)), div_each: round(i.div, 3), price: i.source })),
+      shopping_list: buyFor(bankrollRuns).map((i) => ({ item: i.item, quantity: i.quantity, div_each: round(i.div, 3), price: i.source })),
       setup: recipe.setup,
       build: recipe.build,
       warnings,
@@ -520,7 +538,7 @@ export function rankFarms(input: {
     prices_fetched_at: prices.fetchedAt,
     ex_per_div: prices.exPerDiv,
     recipes_as_of: FARM_RECIPES_AS_OF,
-    method: `Profit = recorded drop counts x live price x ${SELL_FACTOR} minus input cost, sorted by the low end of the range. Shopping lists and bankroll cover ${BANKROLL_RUNS} runs. Log your own sessions to replace the authors' luck with yours.`,
+    method: `Profit = recorded drop counts x live price x ${SELL_FACTOR} minus input cost, sorted by the low end of the range. Shopping lists and bankroll cover the longest session (up to ${BANKROLL_RUNS[0]} runs) that fits the budget. The range assumes drops are independent; stacked drops make it wider. Log your own sessions to replace the authors' luck with yours.`,
   };
 }
 

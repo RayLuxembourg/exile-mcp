@@ -29,10 +29,12 @@ describe("rankFarms", () => {
   });
 
   it("uses the player's pace, and excludes farms that lose money or exceed the budget", () => {
-    const plan = rankFarms({ prices: book({}), ownMapsPerHour: 3, budgetDiv: 5 });
+    const plan = rankFarms({ prices: book({}), ownMapsPerHour: 3, budgetDiv: 1 });
     const amanamu = farm(plan, "abyss_amanamu");
-    expect(amanamu).toMatchObject({ runs_per_hour: 3, pace_source: "your_log" });
-    expect(plan.excluded.find((e) => e.id === "grand_expedition")?.reason).toMatch(/budget is 5 div/);
+    // Author runs 10 an hour against a typical 9.1.
+    expect(amanamu).toMatchObject({ runs_per_hour: 3.3, pace_source: "author_scaled_to_your_log" });
+    expect(amanamu.bankroll_div).toBeLessThanOrEqual(1);
+    expect(plan.excluded.find((e) => e.id === "grand_expedition")?.reason).toMatch(/budget is 1 div/);
     const poorArbiter = rankFarms({ prices: book({ "Morior Invictus": 1, "Prism of Belief": 1 }) });
     expect(poorArbiter.excluded.find((e) => e.id === "arbiter_of_ash")?.reason).toMatch(/Loses/);
   });
@@ -56,6 +58,11 @@ describe("rankFarms", () => {
       const after = farm(rankFarms({ prices, sessions }), "abyss_amanamu");
       expect(after.your_runs).toBe(20);
       expect(after.profit_div_per_run).toBeLessThan(before.profit_div_per_run);
+      // 2 Divines the guide does not list, minus 1 div spent, over 40 runs in total.
+      const guideCost = before.cost_div_per_run;
+      expect(after.cost_div_per_run).toBeCloseTo((guideCost * 20 + 1) / 40, 1);
+      expect(after.profit_div_per_run).toBeCloseTo((before.profit_div_per_run * 20 + 1) / 40, 1);
+      expect(after.warnings.join(" ")).toMatch(/Mystery from your log has no live price/);
       expect(() => logFarmSession({ farm: "nope", runs: 1, loot: {} }, path)).toThrow(/Unknown farm/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

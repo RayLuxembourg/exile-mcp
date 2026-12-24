@@ -10,6 +10,8 @@ export interface TopMod {
   /** Share of the sampled rares that carry it, in percent. */
   share_pct: number;
   typical_roll: number | null;
+  /** One roll per line of a two-stat modifier. */
+  typical_rolls?: number[];
   tier: number;
   side: "prefix" | "suffix";
   target: string;
@@ -20,6 +22,13 @@ const NUM = /\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)|-?\d+(?:\.\d+)?/g;
 const numbers = (line: string) => [...line.matchAll(NUM)].map((m) => (m[1] !== undefined ? (Number(m[1]) + Number(m[2])) / 2 : Number(m[0])));
 const template = (line: string) => line.replace(NUM, "#").replace(/\s+/g, " ").trim();
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+
+/** Names a tier; adds its minimum roll when a two-stat modifier shares the stat, so that one does not count as a hit. */
+export function targetFor(pool: ModPoolSpec, tier: ModTierSpec, stat: string): string {
+  const shared = pool.tiers.some((t) => isBase(t) && (t.ranges?.length ?? 1) > 1 && t.ranges!.some((r) => r.text && template(r.text) === stat));
+  const min = tier.ranges?.length === 1 ? tier.ranges[0]!.min : undefined;
+  return `T${tier.tier} ${shared && min !== undefined && /^\+?#/.test(stat) ? stat.replace("#", String(min)) : stat}`;
+}
 
 /** Best-fitting pool tier for a stat at a given roll: the worst tier that can still reach it. */
 function tierFor(pool: ModPoolSpec, stat: string, roll: number | null): ModTierSpec | null {
@@ -36,12 +45,46 @@ function tierFor(pool: ModPoolSpec, stat: string, roll: number | null): ModTierS
   return [...tiers].reverse().find((t) => maxOf(t) >= roll) ?? tiers[0]!;
 }
 
+const isBase = (t: ModTierSpec) => (t.side === "prefix" || t.side === "suffix") && (!t.influence || t.influence === "Base");
+
+/** Pulls two-stat modifiers out of an item's lines. Returns them with the lines left over. */
+function splitHybrids(lines: readonly string[], pool: ModPoolSpec): { hybrids: ModTierSpec[]; rest: string[] } {
+  const rest = [...lines];
+  const hybrids: ModTierSpec[] = [];
+  const fits = (line: string, r: NonNullable<ModTierSpec["ranges"]>[number]) => {
+    if (!r.text || template(line) !== template(r.text)) return false;
+    const range = line.match(/\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)/);
+    if (range) return Number(range[1]) === r.min && Number(range[2]) === r.max;
+    const roll = numbers(line)[0];
+    return roll !== undefined && roll >= (r.min ?? 0) && roll <= (r.max ?? Infinity);
+  };
+  for (const t of pool.tiers) {
+    if (!isBase(t) || t.ranges?.length !== 2 || hybrids.some((h) => h.group === t.group)) continue;
+    const [a, b] = t.ranges;
+    const i = rest.findIndex((l) => fits(l, a!));
+    const j = rest.findIndex((l, k) => k !== i && fits(l, b!));
+    if (i < 0 || j < 0) continue;
+    // Without printed ranges, a lone line that a single-stat modifier explains is not proof of a hybrid.
+    const printed = /\(.*-.*\)/.test(rest[i]!) && /\(.*-.*\)/.test(rest[j]!);
+    if (!printed && ![i, j].some((k) => rest.filter((l) => template(l) === template(rest[k]!)).length > 1)) continue;
+    hybrids.push(t);
+    for (const k of [i, j].sort((x, y) => y - x)) rest.splice(k, 1);
+  }
+  return { hybrids, rest };
+}
+
 /** Counts the craftable modifiers on the given rares; each stat is taken once per item. */
 export function topModsForSlot(items: readonly SnapshotSlotItem[], pool: ModPoolSpec): TopMod[] {
   const seen = new Map<string, number[]>();
+  const hybridTiers = new Map<string, ModTierSpec[]>();
   for (const item of items) {
     const once = new Set<string>();
-    for (const line of item.mods ?? []) {
+    const { hybrids, rest } = splitHybrids(item.mods ?? [], pool);
+    for (const t of hybrids) {
+      const stat = t.ranges!.map((r) => r.text).join(" / ");
+      hybridTiers.set(stat, [...(hybridTiers.get(stat) ?? []), t]);
+    }
+    for (const line of rest) {
       const stat = template(line);
       if (once.has(stat)) continue;
       once.add(stat);
@@ -50,6 +93,19 @@ export function topModsForSlot(items: readonly SnapshotSlotItem[], pool: ModPool
     }
   }
   const out: TopMod[] = [];
+  for (const [stat, tiers] of hybridTiers) {
+    const t = [...tiers].sort((a, b) => a.tier - b.tier)[Math.floor(tiers.length / 2)]!;
+    const rolls = t.ranges!.map((r) => Math.round(((r.min ?? 0) + (r.max ?? 0)) / 2));
+    out.push({
+      stat,
+      share_pct: Math.round((tiers.length / items.length) * 100),
+      typical_roll: rolls[0]!,
+      typical_rolls: rolls,
+      tier: t.tier,
+      side: t.side as TopMod["side"],
+      target: `T${t.tier} ${stat}`,
+    });
+  }
   for (const [stat, rolls] of seen) {
     const known = rolls.filter((r) => Number.isFinite(r));
     const roll = known.length ? median(known) : null;
@@ -61,10 +117,27 @@ export function topModsForSlot(items: readonly SnapshotSlotItem[], pool: ModPool
       typical_roll: roll,
       tier: tier.tier,
       side: tier.side as TopMod["side"],
-      target: `T${tier.tier} ${stat}`,
+      target: targetFor(pool, tier, stat),
     });
   }
   return out.sort((a, b) => b.share_pct - a.share_pct || a.tier - b.tier);
+}
+
+/** The same modifier some tiers lower, with that tier's rolls. */
+export function relaxMod(pool: ModPoolSpec, mod: TopMod, by: number): TopMod {
+  const family = pool.tiers
+    .filter((t) => isBase(t) && t.side === mod.side && t.ranges?.map((r) => template(r.text ?? "")).join(" / ") === mod.stat)
+    .sort((a, b) => a.tier - b.tier);
+  const t = [...family].reverse().find((x) => x.tier <= mod.tier + by);
+  if (!t || t.tier <= mod.tier) return mod;
+  const rolls = t.ranges!.map((r) => Math.round(((r.min ?? 0) + (r.max ?? 0)) / 2));
+  return {
+    ...mod,
+    tier: t.tier,
+    typical_roll: rolls[0]!,
+    ...(mod.typical_rolls ? { typical_rolls: rolls } : {}),
+    target: mod.typical_rolls ? `T${t.tier} ${mod.stat}` : targetFor(pool, t, mod.stat),
+  };
 }
 
 /** Takes the most shared mods that fit the open prefix and suffix slots. */
@@ -141,6 +214,7 @@ export function planTopOption(input: {
 /** Item text with the typical rolls, so the finished item can be priced like any other. */
 export function finishedItemText(base: string, ilvl: number, mods: readonly TopMod[]): string {
   const line = (m: TopMod) => {
+    if (m.typical_rolls) return m.stat.split(" / ").map((s, i) => s.replace("#", String(m.typical_rolls![i]))).join("\n");
     const n = (m.stat.match(/#/g) ?? []).length;
     let i = 0;
     return m.stat.replace(/#/g, () => String(n > 1 && i++ === 0 ? Math.round((m.typical_roll ?? 0) * 0.6) : (m.typical_roll ?? 0)));

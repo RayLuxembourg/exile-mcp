@@ -683,7 +683,7 @@
             lines.push(`Similar items lack: ${(live.unmatchedMods || []).slice(0, 3).join("; ")}.`);
             if (live.closestCopies) lines.push(`Closest copies ask ${live.closestCopies.askingDiv.join(" and ")} div.`);
           }
-          if (live.recommendedStartPrice) lines.push({ act: true, text: live.estimatedMaxDiv < 0.05 ? "Not worth a trade slot." : `List it at ${live.recommendedStartPrice}.` });
+          if (live.recommendedStartPrice) lines.push({ act: true, text: live.estimatedMaxDiv < 0.05 && !live.priceIsFloor ? "Not worth a trade slot." : `List it at ${live.recommendedStartPrice}.` });
           lines.push(`${n} similar listing${n === 1 ? "" : "s"}, ${live.confidence} confidence`);
           return {
             prefix: live.priceIsFloor ? "at least " : "",
@@ -695,6 +695,11 @@
         const limited = (live.comps?.levels || []).filter((l) => l.errorCode === "rate_limited");
         if (limited.length) {
           return { main: "No price yet", cls: "none", retrySec: Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1, lines: [] };
+        }
+        const thin = live.comps?.count ?? 0;
+        if (thin) return { main: "Too few to price", cls: "none", lines: [`Only ${thin} similar listing${thin === 1 ? "" : "s"}${live.comps.chaos ? `, around ${tidy(live.comps.chaos.median)} chaos` : ""}. Check the trade search before you sell.`] };
+        if (live.emptyReason && live.emptyReason !== "zero_listings") {
+          return { main: "No price yet", cls: "none", lines: ["The trade site did not answer. Copy the item again in a minute."] };
         }
         return { main: "Nothing similar is for sale", cls: "none", lines: ["Open the trade search and loosen a mod to compare by hand."] };
       }

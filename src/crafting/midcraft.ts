@@ -32,6 +32,7 @@ import {
   DEFAULT_EXTENDED_CRAFT_PRICES,
   UNKNOWN_CATALYST_PRICE_EX,
   mergeCraftPrices,
+  getBoneFamily,
 } from "./ssp.js";
 import { DEFAULT_FLUX_PRICES_EX } from "./flux.js";
 import { normalizeTargetQuery, stripTierQualifier } from "./targetMatch.js";
@@ -165,7 +166,7 @@ function resolveAlloyPriceEx(
 }
 
 interface AbyssalBoneSpec {
-  kind: "collarbone" | "rib" | "jawbone";
+  kind: "collarbone" | "rib" | "jawbone" | "cranium";
   preservedName: string;
   ancientName: string;
   preservedDefault: number;
@@ -195,6 +196,17 @@ function resolveAbyssalBoneSpec(itemClass: string): AbyssalBoneSpec {
       ancientDefault: DEFAULT_EXTENDED_CRAFT_PRICES.ancientRibEx,
       preservedKeys: ["preservedRibEx", "preserved_rib", "ribEx", "rib"],
       ancientKeys: ["ancientRibEx", "ancient_rib"],
+    };
+  }
+  if (getBoneFamily(itemClass) === "cranium") {
+    return {
+      kind: "cranium",
+      preservedName: "Preserved Cranium",
+      ancientName: "Ancient Cranium",
+      preservedDefault: DEFAULT_EXTENDED_CRAFT_PRICES.preservedCraniumEx,
+      ancientDefault: Number.POSITIVE_INFINITY,
+      preservedKeys: ["preservedCraniumEx", "preserved_cranium", "craniumEx", "cranium"],
+      ancientKeys: [],
     };
   }
   return {
@@ -2550,7 +2562,7 @@ export function adviseMidCraft(input: AdviseMidCraftInput): MidCraftResultWithCl
             openSuffixes: open_suffixes,
             skipWarnings: true,
           });
-          if (ancDes.hitProbability > bestPreservedOdds.hitProbability) {
+          if (Number.isFinite(ancientBoneEx) && ancDes.hitProbability > bestPreservedOdds.hitProbability) {
             alternatives.push({
               action: `Desecrate (${bestSideLabel}${boneSpec.ancientName} + Well of Souls reveal, lvl >= 40)`,
               hit_prob: ancDes.hitProbability,

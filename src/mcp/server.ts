@@ -26,7 +26,7 @@ import { type LeaguePricingStage } from "../economy/pricing.js";
 import { generateFarmingKit } from "../economy/farmingKit.js";
 import { importCharacter } from "../character/import.js";
 import { characterToPeer, queryCachedPeers, upsertCachedPeers, type CachedPeer } from "../meta/peerCache.js";
-import { finishedItemText, pickTargets, planTopOption, topModsForSlot } from "../crafting/copyTop.js";
+import { finishedItemText, pickTargets, planTopOption, relaxMod, topModsForSlot } from "../crafting/copyTop.js";
 import { loadLivePriceBook, logFarmSession, rankFarms, readFarmSessions, valueFarmSession } from "../economy/farmPlanner.js";
 import { computeBossEv, POE2_PINNACLE_BOSSES, rankFarmingStrategies } from "../economy/strategies.js";
 import { auditLootFilter } from "../filter/audit.js";
@@ -2554,6 +2554,7 @@ const COMMUNITY_ESTIMATE_TOOLS = new Set<string>([
 
 const HEURISTIC_TOOLS = new Set<string>([
   "poe2_farming_strategy",
+  "poe2_farming_kit",
   "poe2_commander_plan",
   "poe2_hype_scan",
   "poe2_creator_pulse",
@@ -2636,6 +2637,7 @@ export function computeProvenanceConfidence(
     if (obj.pricingMethod === "heuristic_fallback") return "heuristic";
     if (obj.provenance === "provisional_pre_launch_heuristic") return "heuristic";
     if (obj.pricingMethod === "live_comps") return "live_market";
+    if (toolName === "poe2_farming_strategy" && typeof obj.prices_fetched_at === "string") return "community_estimate";
 
     const nestedProv = obj.provenance;
     if (nestedProv && typeof nestedProv === "object" && !Array.isArray(nestedProv)) {
@@ -2782,6 +2784,7 @@ const SCOUT_CRAFT_PRICE_MAP: ReadonlyArray<readonly [string, string]> = [
   ["perfect orb of augmentation", "perfectAugmentEx"],
   ["preserved collarbone", "preservedCollarboneEx"],
   ["preserved rib", "preservedRibEx"],
+  ["preserved cranium", "preservedCraniumEx"],
   ["preserved jawbone", "preservedJawboneEx"],
   ["ancient collarbone", "ancientCollarboneEx"],
   ["ancient rib", "ancientRibEx"],
@@ -2961,24 +2964,37 @@ async function craftLikeTop(args: Record<string, unknown>, fallbackLeague: strin
   const { prices, priceSource, fetchedAt } = await fetchLiveCraftPrices(league);
   const exPerDiv = prices!.divineEx!;
   const all = pickTargets(mods, 6, pool);
-  const relaxed = all.slice(0, 3).map((m) => ({ ...m, target: `T${m.tier + 2} ${m.stat}` }));
+  const relaxed = all.slice(0, 3).map((m) => relaxMod(pool, m, 2));
   const sets = [
     { label: "Full copy", mods: all },
     { label: "Four key mods", mods: all.slice(0, 4) },
     { label: "Three key mods", mods: all.slice(0, 3) },
     { label: "Budget: three key mods, two tiers lower", mods: relaxed },
   ].filter((s, i, a) => i === 0 || i === 3 || s.mods.length < a[i - 1]!.mods.length);
-  const options = sets.map((s) =>
+  const planned = sets.map((s) =>
     planTopOption({ label: s.label, targets: s.mods.map((m) => m.target), pool, ilvl, baseName: base, prices, exPerDiv, budgetDiv }),
   );
+  // A smaller copy that costs as much as a fuller one is no option.
+  const keep = planned.map((o, i) => !planned.slice(0, i).some((f) => f.reachable && (!o.reachable || (o.expected_cost_div ?? 0) >= (f.expected_cost_div ?? Infinity))));
+  const options = planned.filter((_, i) => keep[i]);
+  const shown = sets.filter((_, i) => keep[i]);
   const chosen = options.findIndex((o) => o.reachable && o.fits_budget !== false);
-  const pick = sets[chosen >= 0 ? chosen : options.findIndex((o) => o.reachable)] ?? sets.at(-1)!;
+  const pick = shown[chosen >= 0 ? chosen : options.findIndex((o) => o.reachable)] ?? shown.at(-1)!;
   const buy = await priceItemWithComps({ item_text: finishedItemText(base, ilvl, pick.mods), league, liveComps: true }).catch((err: unknown) => ({ error: String(err) }));
-  const buyDiv = "estimatedMinDiv" in buy && buy.priceStatus === "live_verified" ? buy.estimatedMinDiv : null;
-  const craftDiv = options[sets.indexOf(pick)]?.expected_cost_div ?? null;
+  const priced = "estimatedMinDiv" in buy && buy.priceStatus === "live_verified" ? buy : null;
+  // A floor prices a weaker item, so it never beats the craft.
+  const buyDiv = priced && !priced.priceIsFloor ? priced.estimatedMinDiv : null;
+  const buyNote = priced?.priceIsFloor
+    ? `Weaker copies cost ${priced.estimatedMinDiv} div or more; they lack: ${(priced.unmatchedMods ?? []).join("; ")}. The full item costs more than that.`
+    : "error" in buy
+      ? `The buy price could not be checked: ${buy.error}`
+      : buy.emptyReason === "rate_limited" || buy.emptyReason === "cloudflare_blocked" || buy.emptyReason === "timeout"
+        ? "The trade site did not answer, so the buy price is unknown. Try again in a few minutes."
+        : "Too few listings carry this exact mod set to give a buy price.";
+  const craftDiv = options[shown.indexOf(pick)]?.expected_cost_div ?? null;
   const verdict =
     buyDiv === null
-      ? craftDiv === null ? "NO_ROUTE" : chosen >= 0 ? "CRAFT" : "OVER_BUDGET"
+      ? craftDiv === null ? "NO_ROUTE" : chosen >= 0 ? "CRAFT_UNCOMPARED" : "OVER_BUDGET"
       : craftDiv === null || buyDiv <= craftDiv
         ? budgetDiv !== undefined && buyDiv > budgetDiv ? "OVER_BUDGET" : "BUY"
         : chosen >= 0 ? "CRAFT" : "OVER_BUDGET";
@@ -2987,7 +3003,7 @@ async function craftLikeTop(args: Record<string, unknown>, fallbackLeague: strin
     compared_option: pick.label,
     buy_price_div: buyDiv,
     craft_expected_div: craftDiv,
-    ...(buyDiv === null ? { buy_note: "No reliable listings for this exact mod set, so the comparison is craft cost only." } : {}),
+    ...(buyDiv === null ? { buy_note: buyNote } : {}),
     slot,
     base,
     ilvl,
@@ -5467,7 +5483,11 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
           case "poe2_client_log": {
             const logText = typeof args.text === "string" ? args.text : "";
             const logPath =
-              typeof args.path === "string" && args.path.trim().length > 0 ? args.path : undefined;
+              typeof args.path === "string" && args.path.trim().length > 0
+                ? args.path
+                : typeof args.text !== "string" && allowLocalFiles
+                  ? getDefaultClientLogPaths().find((p) => existsSync(p))
+                  : undefined;
             const maxRecent =
               typeof args.max_recent === "number"
                 ? Math.max(1, Math.min(200, Math.floor(args.max_recent)))

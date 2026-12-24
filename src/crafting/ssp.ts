@@ -143,6 +143,7 @@ export interface ExtendedCraftPrices extends Required<CraftPrices> {
   preservedCollarboneEx: number;
   preservedRibEx: number;
   preservedJawboneEx: number;
+  preservedCraniumEx: number;
   ancientCollarboneEx: number;
   ancientRibEx: number;
   ancientJawboneEx: number;
@@ -243,6 +244,7 @@ const EXTRA_DEFAULT_CRAFT_PRICES = {
   preservedCollarboneEx: 75.57,
   preservedRibEx: 12.32,
   preservedJawboneEx: 4.5,
+  preservedCraniumEx: 63,
   ancientCollarboneEx: 359.61,
   ancientRibEx: 327.49,
   ancientJawboneEx: 864.11,
@@ -346,6 +348,8 @@ const PRICE_ALIASES: Record<string, NumericCraftPriceKey> = {
   preservedCollarboneEx: "preservedCollarboneEx",
   preserved_rib: "preservedRibEx",
   preservedRibEx: "preservedRibEx",
+  preserved_cranium: "preservedCraniumEx",
+  preservedCraniumEx: "preservedCraniumEx",
   preserved_jawbone: "preservedJawboneEx",
   preservedJawboneEx: "preservedJawboneEx",
   ancient_collarbone: "ancientCollarboneEx",
@@ -523,8 +527,9 @@ export function validateCraftPriceOverrides(raw: unknown): string[] {
   return unknown;
 }
 
-export function getBoneFamily(itemClass: string): "collarbone" | "rib" | "jawbone" {
+export function getBoneFamily(itemClass: string): "collarbone" | "rib" | "jawbone" | "cranium" {
   const lc = (itemClass || "").toLowerCase();
+  if (/\b(?:jewels?|sapphire|ruby|emerald|diamond)\b/i.test(lc) && !/\b(?:rings?|amulets?)\b/i.test(lc)) return "cranium";
   if (/\b(?:jewel(?:ry|lery)|amulets?|rings?|belts?)\b/i.test(lc)) return "collarbone";
   if (
     /\b(?:armour|body|helmets?|gloves?|boots?|shields?|tower\s*shields?|crest\s*shields?|targes?|bucklers?|foci|focus)\b/i.test(
@@ -546,10 +551,11 @@ export function getBoneFamily(itemClass: string): "collarbone" | "rib" | "jawbon
 export function getBoneName(itemClass: string, tier: "preserved" | "ancient" = "preserved"): string {
   const fam = getBoneFamily(itemClass);
   const prefix = tier === "ancient" ? "Ancient" : "Preserved";
-  const noun = fam === "collarbone" ? "Collarbone" : fam === "rib" ? "Rib" : "Jawbone";
+  const noun = fam === "collarbone" ? "Collarbone" : fam === "rib" ? "Rib" : fam === "cranium" ? "Cranium" : "Jawbone";
   return `${prefix} ${noun}`;
 }
 
+/** Price of the bone for this item class. There is no Ancient Cranium, so that costs Infinity. */
 export function getBonePriceEx(
   itemClass: string,
   tier: "preserved" | "ancient" = "preserved",
@@ -557,6 +563,7 @@ export function getBonePriceEx(
 ): number {
   const fam = getBoneFamily(itemClass);
   const merged = prices ? mergeCraftPrices(prices as CraftPrices | Record<string, number>).resolved : DEFAULT_EXTENDED_CRAFT_PRICES;
+  if (fam === "cranium") return tier === "ancient" ? Number.POSITIVE_INFINITY : merged.preservedCraniumEx;
   if (tier === "ancient") {
     return fam === "collarbone"
       ? merged.ancientCollarboneEx
@@ -3615,7 +3622,7 @@ export function solveCraftSspMdp(
     if (enableDesDim && curHasDes === 0 && hitMask !== goalMask && openP + openS > 0) {
       const boneConfigs: Array<{ tier: "preserved" | "ancient"; name: string; cost: number; minLvl: number }> = [
         { tier: "preserved", name: preservedBoneName, cost: preservedBoneCost, minLvl: 0 },
-        ...(input.ilvl >= 40 && !budgetOnly
+        ...(input.ilvl >= 40 && !budgetOnly && Number.isFinite(ancientBoneCost)
           ? [{ tier: "ancient" as const, name: ancientBoneName, cost: ancientBoneCost, minLvl: 40 }]
           : []),
       ];
