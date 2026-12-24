@@ -461,7 +461,7 @@ export const EXILE_MCP_TOOLS = [
   {
     name: "poe2_craft_plan",
     description:
-      "Compute a state-conditional MDP and Monte Carlo crafting plan over omens, Greater/Perfect orbs, Essences, and provisional Forgemarks (pre-launch placeholders for Castle Treasury Reforging). live: true uses current prices; returns { solver, reachable, expected_cost_exalted, p10, p50, p80, p95, bailout, verdict, steps, alternatives, validation }.",
+      "Compute a state-conditional MDP and Monte Carlo crafting plan over omens, orbs, Essences, and provisional Forgemarks. Forgemarks are pre-launch placeholders for Castle Treasury Reforging; live: true uses current prices; returns { solver, reachable, expected_cost_exalted, p10, p50, p80, p95, bailout, verdict, steps, alternatives, validation }.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
