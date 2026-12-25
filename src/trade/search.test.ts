@@ -374,11 +374,17 @@ describe("trade/search live Trade2 search execution", () => {
     const t0 = 1_900_000_000_000;
     for (let i = 0; i < 15; i++) recordPolicyHit(POLICY_TRADE_SEARCH, t0 + i * 20_000, null);
     const blockedAt = t0 + 300_000;
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, blockedAt).waitMs).toBe(0);
     learnSiteBudget(blockedAt, null);
     expect(getPolicyRateStateSnapshot(POLICY_TRADE_SEARCH)?.siteBudget?.max).toBe(13);
     // 13 searches are left in the window until the third one ages out.
     expect(estimateWaitMs(POLICY_TRADE_SEARCH, blockedAt).waitMs).toBe(t0 + 2 * 20_000 + 600_000 - blockedAt);
     expect(estimateWaitMs(POLICY_TRADE_SEARCH, t0 + 14 * 20_000 + 600_001).waitMs).toBe(0);
+    // Hours later the learned number is dropped for the usual 18.
+    const later = t0 + 4 * 60 * 60_000;
+    for (let i = 0; i < 18; i++) recordPolicyHit(POLICY_TRADE_SEARCH, later + i * 20_000, null);
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, later + 16 * 20_000).waitMs).toBe(0);
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, later + 360_000).waitMs).toBe(240_000);
   });
 
   it("retries transient HTTP 502/504 gateway failures and still surfaces a persistent 502", async () => {

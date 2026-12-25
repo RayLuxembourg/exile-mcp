@@ -280,7 +280,10 @@ export function estimateUnlisted(
   const listings = measure(lines, copies, sumResistances);
   const weights = (listings[0]?.rolls ?? []).map((r) => weightOf(r.mod));
   const worth = weights.reduce((a, b) => a + b, 0);
-  if (worth <= 0 || listings.length < MIN_LEARN_LISTINGS || listings.some((l) => l.kind === "as_good")) return null;
+  const asGood = listings.filter((l) => l.kind === "as_good").map((l) => l.div);
+  // One or two equal copies say what they ask, not what they sell for.
+  if (asGood.length >= MIN_LEARN_LISTINGS) return null;
+  if (worth <= 0 || listings.length < MIN_LEARN_LISTINGS) return null;
   const points = listings
     .filter((l) => l.div > 0)
     .map((l) => ({ l, share: (l.rolls.reduce((sum, r, i) => sum + r.share * weights[i]!, 0) + l.extras.reduce((sum, e) => sum + weightOf(e), 0)) / worth, price: Math.log(l.div) }))
@@ -295,12 +298,12 @@ export function estimateUnlisted(
   const asks = points.slice(0, PRICED_FROM).map((p) => Math.exp(p.price + (Math.log(stepUp) / step) * (1 - p.share))).sort((a, b) => a - b);
   const round = (n: number) => Number(n.toPrecision(2));
   // The cheapest offers sell first, so the range runs from there up to the typical ask, not beyond it.
-  const highDiv = quantile(asks, 0.5);
+  const highDiv = Math.min(quantile(asks, 0.5), ...asGood);
   const solid = listings.filter((l) => l.kind === "close").length >= MIN_LEARN_LISTINGS;
   const spread = solid ? 1 : Math.sqrt(stepUp);
   return {
     lowDiv: round(Math.min(quantile(asks, 0.15), highDiv / 1.15) / spread),
-    highDiv: round(highDiv * spread),
+    highDiv: round(Math.min(highDiv * spread, ...asGood)),
     solid,
     stepUp: Math.round(stepUp * 10) / 10,
     learnedFrom: points.length,

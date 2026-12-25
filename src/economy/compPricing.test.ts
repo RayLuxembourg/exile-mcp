@@ -2132,8 +2132,15 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       expect(estimateUnlisted(mine("34% increased Critical Hit Chance"), rivals.slice(0, 6), true, worth)!.highDiv).toBeGreaterThan(out.highDiv);
     });
 
-    it("gives no estimate when one just as good is on sale or too few are", () => {
-      expect(estimateUnlisted(mine(LEECH), [...rivals, { div: 400, mods: mine(LEECH) }], true, worth)).toBeNull();
+    it("does not let one lone ask set the price, only cap it", () => {
+      const equal = (div: number) => ({ div, mods: mine(LEECH) });
+      const alone = estimateUnlisted(mine(LEECH), rivals, true, worth)!;
+      expect(estimateUnlisted(mine(LEECH), [...rivals, equal(5000)], true, worth)!.highDiv).toBeLessThan(alone.highDiv * 1.5);
+      expect(estimateUnlisted(mine(LEECH), [...rivals, equal(400)], true, worth)!.highDiv).toBeLessThanOrEqual(400);
+    });
+
+    it("gives no estimate when several just as good are on sale or too few are", () => {
+      expect(estimateUnlisted(mine(LEECH), [...rivals, ...[400, 410, 420].map((div) => ({ div, mods: mine(LEECH) }))], true, worth)).toBeNull();
       expect(estimateUnlisted(mine(LEECH), rivals.slice(0, 2), true, worth)).toBeNull();
     });
 
@@ -2159,6 +2166,40 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       expect(anyOf(bodies[3], 3, 4)).toBe(true);
       expect(JSON.stringify(wanted(bodies[3], "and"))).toContain(melee);
       expect(bodies).toHaveLength(4);
+    });
+
+    it.each([
+      ["asks for closer rolls when hundreds match loosely", false],
+      ["gives no price from the weakest of hundreds when that search is refused", true],
+    ])("%s", async (_what, refused) => {
+      const base = recordedTrade2Fetch(pack);
+      const bodies: any[] = [];
+      const ids = ["a", "b", "c", "d"];
+      const f = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/search/")) {
+          bodies.push(JSON.parse(String(init?.body)));
+          if (refused && bodies.length === 3) return new Response("{}", { status: 429, headers: { "retry-after": "500" } });
+          return new Response(JSON.stringify(bodies.length === 1 ? { id: "Q0", total: 0, result: [] } : { id: `Q${bodies.length}`, total: 900 / bodies.length, result: ids.map((id) => `${id}${bodies.length}`) }), { status: 200 });
+        }
+        if (!url.includes("/fetch/")) return base(input, init);
+        const close = url.includes("a3");
+        const result = ids.map((id) => ({
+          id: `${id}${close ? 3 : 2}`,
+          listing: { price: { amount: close ? 300 : 1, currency: "divine" }, account: { name: id } },
+          item: { rarity: "Rare", name: "Dusk Hold", typeLine: "Secured Wraps", baseType: "Secured Wraps", ilvl: 83, explicitMods: close ? rivals[1]!.mods : rivals[0]!.mods.slice(0, 4) },
+        }));
+        return new Response(JSON.stringify({ result }), { status: 200 });
+      }) as typeof fetch;
+      const text = ["Item Class: Gloves", "Rarity: Rare", "Brimstone Paw", "Secured Wraps", "--------", "Item Level: 83", "--------", ...mine(LEECH)].join("\n");
+      const out = await priceItemWithComps({ item_text: text, liveComps: true, divine_in_exalted: 320, chaos_per_divine: 25, trade: trade(f) });
+      const lowest = (b: any) => Math.min(...b.query.stats.flatMap((g: any) => g.filters).map((x: any) => x.value?.min ?? Infinity).filter((n: number) => n > 10));
+      expect(bodies).toHaveLength(3);
+      expect(lowest(bodies[2])).toBeGreaterThan(lowest(bodies[1]));
+      if (refused) {
+        expect(out.estimatedMinDiv).toBeNull();
+        expect(out.unlisted ?? out.nearest).toBeUndefined();
+      } else expect(out.estimatedMinDiv).toBe(300);
     });
 
     it("lets the market correct the rules where it clearly disagrees", () => {

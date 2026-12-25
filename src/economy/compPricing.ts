@@ -1287,6 +1287,9 @@ export function pickUniqueKeyStats(
 }
 
 const NEAR_LEVEL_FACTOR = 0.7;
+/** With this many loose matches the cheapest ones are the weakest ones, so the rolls have to come closer. */
+const CROWDED = 50;
+const CROWDED_LEVEL_FACTOR = 0.9;
 const MIN_NEAR_STATS = 4;
 
 /** The item's modifiers that most of the priced listings lack or have at a clearly lower roll. */
@@ -1315,8 +1318,9 @@ function nearLevels(
   item: { itemClass: string | null; ilvl?: number; corrupted?: boolean; defences?: { armour?: number; evasion?: number; energyShield?: number } },
   metrics: ParsedItemHeaderMetrics,
   league?: string,
+  factor = NEAR_LEVEL_FACTOR,
 ): CompLevelCandidate[] {
-  const { min_pdps: minPdps, min_edps: minEdps, ...defences } = mainNumberFilters(item, metrics, NEAR_LEVEL_FACTOR);
+  const { min_pdps: minPdps, min_edps: minEdps, ...defences } = mainNumberFilters(item, metrics, factor);
   const numbers = {
     ...(minPdps != null ? { min_pdps: minPdps } : {}),
     ...(minEdps != null ? { min_edps: minEdps } : {}),
@@ -1330,7 +1334,7 @@ function nearLevels(
   const ranked = own.slice(0, MAX_NEAR_STATS + 1).map((o) => o.c);
   const core = ranked.filter((_, i) => i < 3 || own[i]!.weight >= own[0]!.weight * CORE_SHARE);
   const best = ranked[0]!;
-  const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), ...(c.base != null ? { min: minRoll(c, NEAR_LEVEL_FACTOR) } : {}) });
+  const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), ...(c.base != null ? { min: minRoll(c, factor) } : {}) });
   const ask = (labels: CompStat[], params: Partial<Trade2LiveSearchParams>): CompLevelCandidate => ({
     tag: "near",
     labels: labels.map((c) => c.label),
@@ -2311,13 +2315,30 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   // Re-widen `best` after the closure assignments above (TypeScript flow analysis does not track them).
   best = currentBest();
 
+  let onlyWeakest = false;
+  let weakest: Promise<CompLevelCacheEntry> | undefined;
+  if (best?.tag === "near" && best.report.total > CROWDED) {
+    const candidate = nearLevels(stats, weightOf, item, headerMetrics, league, CROWDED_LEVEL_FACTOR)[near.findIndex((c) => c.params === best!.params)]!;
+    const level = levelCandidates.length;
+    const { report, entry } = await runLevel(level, candidate, { level, stats: candidate.labels, total: 0, priced: 0, usable: 0 });
+    const { chaos, keptEntries, summary } = entry ? hydrateReport(report, entry) : { chaos: [], keptEntries: [], summary: null };
+    if (entry && summary && summary.kept >= MIN_USABLE) {
+      weakest = searchLevel(best.params);
+      best = { ...candidate, level, chaos, keptEntries, outliersRemoved: summary.removed, median: summary.median, url: entry.tradeUrl, report };
+    } else if (!entry) {
+      // The weakest of a crowd are no price at all: better to say none came back.
+      onlyWeakest = true;
+      best = null;
+    }
+  }
+
   // An exact-or-better match says what to stay below; slightly worse copies say what to stay above.
   if (isUnique && currentBest()?.level === 0 && uniquePick && levelCandidates[1]) {
     await searchLevel(levelCandidates[1].params).catch(() => null);
   }
   const comparesSockets = item.sockets > 0 && !input.ignore?.traits?.includes("sockets");
   const seenCopies = new Map<string, { mods: readonly string[]; div: number; indexed: string | null; url: string | null }>();
-  for (const entry of await Promise.all([...searched.values()].map((p) => p.catch(() => null)))) {
+  for (const entry of await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))) {
     for (const it of entry?.items ?? []) {
       const chaos = toChaos(it.price, conv);
       if (chaos == null || !it.explicits) continue;
@@ -2326,7 +2347,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   }
   // What sells by its base has nothing to compare modifier by modifier.
   const plainBase = byBase.length > 0 && (noLines || searchable === 0);
-  if (!isWaystone && !isTablet && !plainBase) {
+  if (!isWaystone && !isTablet && !plainBase && !onlyWeakest) {
     const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : [])];
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);

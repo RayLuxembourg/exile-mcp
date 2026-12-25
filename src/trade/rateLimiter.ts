@@ -21,9 +21,11 @@ export const CLOUDFLARE_CIRCUIT_COOLDOWN_MS = 5 * 60_000;
 const MAX_HIT_HISTORY_RETAIN_MS = 60 * 60 * 1000;
 /** The site-wide block lasts 10 minutes and no header announces its limit, so searches are counted over that window. */
 const SITE_WINDOW_MS = 10 * 60_000;
-/** A learned budget is dropped after a day, so a changed limit is noticed. */
-const SITE_BUDGET_TTL_MS = 24 * 60 * 60_000;
+/** Other traffic on this IP (the trade site in a browser) makes a learned budget too strict, so it does not last long. */
+const SITE_BUDGET_TTL_MS = 3 * 60 * 60_000;
 const MIN_SITE_BUDGET = 8;
+/** Measured 2026-12-25: 17 searches in 10 minutes went through, the block came at 21. */
+const USUAL_SITE_BUDGET = 18;
 
 export type RateLimitRuleKind = "Ip" | "Account" | (string & {});
 
@@ -192,6 +194,7 @@ export function getOrCreatePolicyState(canonicalPolicy: string): PolicyRateState
     nextSeq: 1,
     lastHeaderSeq: 0,
     lastPenaltySeq: 0,
+    ...(canonicalPolicy === POLICY_TRADE_SEARCH ? { siteBudget: { max: USUAL_SITE_BUDGET, learnedAtMs: 0 } } : {}),
   };
   lruSet(rateStateByPolicy, canonicalPolicy, fresh, MAX_RATE_POLICY_ENTRIES);
   return fresh;
@@ -237,7 +240,7 @@ export function countTierUsage(state: PolicyRateState, tier: RateLimitTierState,
 }
 
 const activeSiteBudget = (state: Pick<PolicyRateState, "siteBudget">, nowMs: number): SiteBudget | undefined =>
-  state.siteBudget && nowMs - state.siteBudget.learnedAtMs < SITE_BUDGET_TTL_MS ? state.siteBudget : undefined;
+  state.siteBudget && nowMs - state.siteBudget.learnedAtMs >= SITE_BUDGET_TTL_MS ? { max: USUAL_SITE_BUDGET, learnedAtMs: 0 } : state.siteBudget;
 
 /** Remembers how many searches led to a site-wide block, so the next one is avoided. */
 export function learnSiteBudget(nowMs: number, statePath: string | null): void {
