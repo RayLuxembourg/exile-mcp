@@ -4,6 +4,7 @@ import { isTabletItem, isWaystoneItem, priceTablet, priceWaystone } from "./endg
 import { findBuildsWantingItem } from "../data/builds.js";
 import { loadBasesPack10 } from "../data/gamedata.js";
 import { resolveBundledModPool } from "../data/pools.js";
+import { lookupBase } from "../trade/defence.js";
 import { buildTrade2SearchUrl, resolveTrade2StatId } from "../trade/url.js";
 import type { ModPoolSpec, ParsedPoe2Item } from "../types.js";
 
@@ -972,6 +973,7 @@ export function pricePoe2Item(input: {
     const tradeLink = buildTrade2SearchUrl({
       league: input.league,
       unique_name: item.name || undefined,
+      base_type: item.name && lookupBase(item.baseType) ? item.baseType : undefined,
       category: !item.name && item.itemClass ? item.itemClass : undefined,
       min_quality: item.quality > 20 ? item.quality : undefined,
       min_sockets: item.sockets >= 2 ? item.sockets : undefined,

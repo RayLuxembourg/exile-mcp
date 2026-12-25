@@ -721,8 +721,24 @@ describe("live-item comp pricing regressions", () => {
     });
     expect(out.pricingMethod).toBe("live_comps");
     expect(bodies[0].query.name).toBe("Headhunter");
+    expect(bodies.every((b) => b.query.type === "Heavy Belt")).toBe(true);
     expect(bodies[0].query.filters.misc_filters.filters.corrupted.option).toBe("false");
     expect(out.estimatedMinDiv).toBeGreaterThanOrEqual(45);
+  });
+
+  it.each([
+    ["Runemastered Vampiric Longsword", "Runemastered Vampiric Longsword"],
+    ["Vampiric Longsword", "Vampiric Longsword"],
+    ["Some Future Longsword", undefined],
+  ])("searches a unique only among copies on its own base (%s)", async (base, type) => {
+    const bodies: any[] = [];
+    await priceItemWithComps({
+      item_text: ["Rarity: Unique", "Agnar", base, "--------", "Item Level: 80", "--------", "+7.29% to Critical Hit Chance", "--------", "Corrupted"].join("\n"),
+      liveComps: true,
+      trade: trade(makeMockTradeFetch(bodies)),
+    });
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.every((b) => b.query.name === "Agnar" && b.query.type === type)).toBe(true);
   });
 
   it("parses weapon DPS/pDPS/eDPS/Chaos/APS/Spirit/CharmSlots and passes min_pdps/min_edps/min_dps in levelParams", async () => {

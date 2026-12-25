@@ -13,6 +13,7 @@ import {
 } from "../trade/search.js";
 import { exchangeRateFromResponse, fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
 import type { Trade2LiveSearchParams } from "../trade/search.js";
+import { lookupBase } from "../trade/defence.js";
 import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
 import { fetchPoe2ScoutPrices } from "../meta/fetchers.js";
 import { readTrade2DiskCache, writeTrade2DiskCache } from "../trade/diskCache.js";
@@ -1169,6 +1170,8 @@ function buildUniqueLevelCandidates(
   const baseCommon: Trade2LiveSearchParams = {
     league,
     unique_name: item.name,
+    // The base is the variant: "Runemastered Vampiric Longsword" Agnar and the plain one are priced apart.
+    ...(lookupBase(item.baseType) ? { base_type: item.baseType } : {}),
     corrupted: Boolean(item.corrupted),
     sort: "price_asc",
     limit: CHEAPEST_N,
