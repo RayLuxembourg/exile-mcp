@@ -10,7 +10,7 @@ import { buildItemRecipe, recipeBase, type ItemRecipe, type RecipeBase } from ".
 import { MAX_ITEM_TEXT_BYTES, parsePoe2Item, type ParsedPoe2ItemWithCatalyst } from "../crafting/parser.js";
 import { resolveBundledModPool } from "../data/pools.js";
 import { loadLiveCalibrationProfile, recordLiveCalibrationObservation } from "../economy/calibration.js";
-import { ITEM_TRAITS, matchableLines, priceItemWithComps, type CompIgnore, type CompPriceResult, type ItemTrait } from "../economy/compPricing.js";
+import { ITEM_TRAITS, itemLocks, matchableLines, priceItemWithComps, type CompIgnore, type CompPriceResult, type ItemTrait } from "../economy/compPricing.js";
 import { isTabletItem, isWaystoneItem } from "../economy/endgamePricing.js";
 import { pricePoe2Item, type LeaguePricingStage, type PricingCalibrationProfile, type ZeroCompPriceEstimate } from "../economy/pricing.js";
 import { EXILE_MCP_VERSION, fetchLiveCraftPrices } from "../mcp/server.js";
@@ -187,7 +187,7 @@ export interface OverlayInspectResponse {
   price: ZeroCompPriceEstimate;
   liveComps?: CompPriceResult | null;
   /** What the price search matches, and which of it the player ignored. */
-  match: { traits: Array<{ id: ItemTrait; label: string }>; lines: string[]; ignored: CompIgnore };
+  match: { traits: Array<{ id: ItemTrait; label: string }>; lines: string[]; ignored: CompIgnore; loosened?: ItemTrait[] };
   midcraft: MidCraftResultWithClassifiedMods | null;
   pobCompare: OverlayPobCompareResult | null;
   mapClear: MapClearResult | null;
@@ -681,6 +681,7 @@ async function computePobComparison(
 /** The parts of an item, apart from its modifiers, that a search filters by. */
 function matchTraits(item: ParsedPoe2ItemWithCatalyst): Array<{ id: ItemTrait; label: string }> {
   return [
+    ...itemLocks(item),
     ...(item.sockets > 0 ? [{ id: "sockets" as const, label: `${item.sockets} socket${item.sockets === 1 ? "" : "s"}` }] : []),
     { id: "corruption", label: item.corrupted ? "Corrupted" : "Not corrupted" },
     ...(item.quality > 20 ? [{ id: "quality" as const, label: `${item.quality}% quality` }] : []),
@@ -816,7 +817,7 @@ export async function inspectOverlayItem(
     slots,
     price,
     ...(reqBody.liveComps ? { liveComps } : {}),
-    match: tablet || waystone ? { traits: [], lines: [], ignored: {} } : { traits: matchTraits(item), lines: matchableLines(item), ignored: reqBody.ignore ?? {} },
+    match: tablet || waystone ? { traits: [], lines: [], ignored: {} } : { traits: matchTraits(item), lines: matchableLines(item), ignored: reqBody.ignore ?? { traits: liveComps?.loosened ?? [] }, ...(!reqBody.ignore && liveComps?.loosened ? { loosened: liveComps.loosened } : {}) },
     midcraft,
     pobCompare,
     mapClear,

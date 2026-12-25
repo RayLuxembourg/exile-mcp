@@ -1,4 +1,5 @@
 import { headerNumbers } from "../economy/compareListings.js";
+import { listingOpenAffixes } from "../economy/openAffixes.js";
 import { DEFAULT_EX_PER_DIV } from "../economy/divineRate.js";
 import {
   lruGet,
@@ -388,6 +389,8 @@ export interface Trade2SearchItem {
   aps?: number | null;
   /** Every number shown at the top of the item, such as "Cold Damage: 91-152". */
   headerNumbers?: string[];
+  /** Prefixes and suffixes that can still be added to a rare. */
+  openAffixes?: { prefix: number; suffix: number };
   cold_dps?: number;
   lightning_dps?: number;
   fire_dps?: number;
@@ -1394,6 +1397,7 @@ export function normalizeTrade2Item(rawEntry: unknown): Trade2SearchItem | null 
 
   const name = rawName || rawTypeLine || rawBaseType || "";
   const baseType = rawBaseType || rawTypeLine || rawName || "";
+  const open = listingOpenAffixes(item, /\b(?:jewel|emerald|sapphire|ruby|diamond)\b/i.test(baseType), implicits);
   const rawRarity = typeof item.rarity === "string" ? item.rarity.trim().toLowerCase() : "";
   const frameType = typeof item.frameType === "number" ? item.frameType : null;
   const rarity: Trade2SearchItem["rarity"] =
@@ -1544,6 +1548,7 @@ export function normalizeTrade2Item(rawEntry: unknown): Trade2SearchItem | null 
     edps,
     ...(aps !== null ? { aps } : {}),
     ...(numbers.length > 0 ? { headerNumbers: numbers } : {}),
+    ...(open ? { openAffixes: open } : {}),
     ...eleDpsBreakdown,
     ...(q20Pdps !== undefined ? { q20_pdps: q20Pdps } : {}),
     ...(q20Dps !== undefined ? { q20_dps: q20Dps } : {}),

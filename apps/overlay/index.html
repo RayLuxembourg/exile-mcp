@@ -689,6 +689,13 @@
       const ignoreBody = () => ({ traits: [...ignored.traits], lines: [...ignored.lines] });
       const ignoreKey = (o) => JSON.stringify([[...(o?.traits ?? [])].sort(), [...(o?.lines ?? [])].sort()]);
 
+      /** Says which locks were given up because too few listings met them. Finished items are not held to their base, which needs no word. */
+      function loosenedNote(m) {
+        const off = m.traits.filter((t) => m.loosened?.includes(t.id));
+        if (!off.length || !m.traits.some((t) => t.id.startsWith("open_"))) return "";
+        return `<p class="quiet small">Too few on sale match ${esc(off.map((t) => (t.id === "base" ? t.label : `the ${t.label}`)).join(" and "))}, so others are included.</p>`;
+      }
+
       /** Switches for what a listing has to share with the item. */
       function matchBox() {
         const m = data.match;
@@ -699,6 +706,7 @@
           ${m.traits.map((t) => `<button type="button" class="chip" data-trait="${t.id}" aria-pressed="${!ignored.traits.has(t.id)}">${esc(t.label)}</button>`).join("")}
           <button type="button" class="chip mods" data-mods aria-expanded="${matchOpen}">${off ? `${m.lines.length - off} of ${m.lines.length}` : "All"} modifiers</button>
           ${changed ? `<button type="button" class="btn main slim" data-research>Search again</button>` : ""}</div>
+          ${loosenedNote(m)}
           ${matchOpen ? `<ul>${m.lines.map((l, i) => `<li><label><input type="checkbox" data-line="${i}" ${ignored.lines.has(l) ? "" : "checked"}><span>${esc(l)}</span></label></li>`).join("")}</ul>` : ""}</section>`;
       }
 

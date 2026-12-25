@@ -15,6 +15,7 @@ import {
 import { exchangeRateFromResponse, fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
 import type { Trade2LiveSearchParams } from "../trade/search.js";
 import { lookupBase } from "../trade/defence.js";
+import { openAffixes, type OpenAffixes } from "./openAffixes.js";
 import {
   bracketByNearestCopies,
   compareListings,
@@ -176,6 +177,8 @@ export type CompPriceResult = Omit<
   fair?: FairPrice;
   /** What the search within the player's budget found; `total` is null when the trade site refused it. */
   budget?: BudgetSearch;
+  /** Locks that the listings found do not all meet: too few did, or the item is not usually searched by them. */
+  loosened?: ItemTrait[];
   /** The listings found, compared with the item modifier by modifier. */
   comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
@@ -204,7 +207,7 @@ export type CompPriceResult = Omit<
 };
 
 /** What the player can stop a listing from having to match, apart from single modifiers. */
-export const ITEM_TRAITS = ["sockets", "corruption", "quality", "ilvl"] as const;
+export const ITEM_TRAITS = ["base", "open_prefixes", "open_suffixes", "open_modifiers", "sockets", "corruption", "quality", "ilvl"] as const;
 export type ItemTrait = (typeof ITEM_TRAITS)[number];
 
 export interface CompIgnore {
@@ -213,7 +216,41 @@ export interface CompIgnore {
   lines?: readonly string[];
 }
 
+const OPEN_TRAITS = [
+  { id: "open_prefixes", side: "prefix", param: "open_prefixes", one: "open prefix", many: "open prefixes" },
+  { id: "open_suffixes", side: "suffix", param: "open_suffixes", one: "open suffix", many: "open suffixes" },
+  { id: "open_modifiers", side: "any", param: "open_affixes", one: "open modifier", many: "open modifiers" },
+] as const;
+
+/** Parts of an item that a search only asks for on purpose: its base, and the room it has left for crafting. */
+export interface ItemLock {
+  id: ItemTrait;
+  label: string;
+}
+
+/** What can be locked on this item. Uniques, plain bases, waystones and tablets are searched by name or base anyway. */
+export function itemLocks(item: ParsedPoe2Item): ItemLock[] {
+  if (item.rarity === "unique" || item.rarity === "normal") return [];
+  const open: OpenAffixes = openAffixes(item, isJewelItem(item.itemClass, item.baseType)) ?? {};
+  return [
+    ...(item.baseType ? [{ id: "base" as const, label: item.baseType }] : []),
+    ...OPEN_TRAITS.flatMap((t) => (open[t.side] ? [{ id: t.id, label: `${open[t.side]} ${open[t.side] === 1 ? t.one : t.many}` }] : [])),
+  ];
+}
+
+const isOpenLock = (l: ItemLock) => l.id !== "base";
+const openLine = (l: ItemLock, count: number) => `Open ${l.id.slice("open_".length)}: ${count}`;
+
+const withLocks = (params: Trade2LiveSearchParams, locks: readonly ItemLock[]): Trade2LiveSearchParams => ({
+  ...params,
+  ...Object.fromEntries(locks.map((l) => (l.id === "base" ? ["base_type", l.label] : [OPEN_TRAITS.find((o) => o.id === l.id)!.param, parseInt(l.label, 10)]))),
+});
+
 const TRAIT_PARAMS: Record<ItemTrait, readonly (keyof Trade2LiveSearchParams)[]> = {
+  base: ["base_type"],
+  open_prefixes: ["open_prefixes"],
+  open_suffixes: ["open_suffixes"],
+  open_modifiers: ["open_affixes"],
   sockets: ["min_rune_sockets", "min_sockets"],
   corruption: ["corrupted"],
   quality: ["min_quality"],
@@ -318,6 +355,8 @@ const LEVELS = [
 ] as const;
 const DEFENCE_ROLL_RE = /increased .*\b(?:Armour|Evasion|Energy Shield)\b|to (?:Armour|Evasion Rating|maximum Energy Shield)|\d energy shield$/i;
 const MIN_USABLE = 3;
+/** A strict search has to find this many, enough to learn a price from, before a looser one is left out. */
+const ENOUGH_LOCKED = 8;
 const CHEAPEST_N = 10;
 const READ_MORE = 20;
 /** The site lists the cheapest 100 of a search. Of a bigger crowd that is only the cheap end, so more of it teaches nothing. */
@@ -328,7 +367,7 @@ const MAX_RANGE = 5;
 const uniqueWeight = (mod: string) => (/^Rune Sockets:/.test(mod) ? 0 : 1);
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 10;
+const COMP_LEVEL_CACHE_VERSION = 11;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -355,6 +394,7 @@ interface CompLevelCacheItem {
   enchants?: string[];
   /** Everything the listing is compared by, as `matchableLines` writes it. */
   lines?: string[];
+  openAffixes?: { prefix: number; suffix: number };
   indexed: string | null;
   account: string | null;
   directUrl: string | null;
@@ -443,6 +483,7 @@ async function searchCompLevel(
       explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.craftedMods ?? []), ...(it.fracturedMods ?? [])],
       enchants: it.enchantMods ?? [],
       lines: listingLines(it),
+      ...(it.openAffixes ? { openAffixes: it.openAffixes } : {}),
       indexed: it.indexed ?? null,
       account: it.account ?? null,
       directUrl: it.direct_url ?? null,
@@ -1341,7 +1382,7 @@ const MAIN_DAMAGE_WEIGHT = 4;
 function nearLevels(
   stats: { pseudo: CompStat[]; mods: CompStat[] },
   weightOf: (label: string) => number,
-  item: { itemClass: string | null; ilvl?: number; corrupted?: boolean; defences?: { armour?: number; evasion?: number; energyShield?: number } },
+  item: ParsedPoe2Item,
   metrics: ParsedItemHeaderMetrics,
   league?: string,
   factor = NEAR_LEVEL_FACTOR,
@@ -1380,7 +1421,7 @@ function nearLevels(
   // "Any one missing" also finds the ones that miss nothing, so those need no search of their own.
   const missing = (n: number, from: CompStat[]) => ask([best], { stats: [toFilter(best)], any_stats: from.slice(1).map(toFilter), min_any_match: from.length - 1 - n, ...unfinished });
   // Last resort: give up the cheap modifiers altogether and miss one of those that carry the price.
-  return [missing(1, ranked), ...(ranked.length > MIN_NEAR_STATS || isJewel ? [missing(2, ranked)] : []), ...(core.length < ranked.length && core.length > 3 ? [missing(1, core)] : [])];
+  return [missing(1, ranked), ...(ranked.length > MIN_NEAR_STATS || isJewel || openAffixes(item, isJewel) ? [missing(2, ranked)] : []), ...(core.length < ranked.length && core.length > 3 ? [missing(1, core)] : [])];
 }
 
 /** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
@@ -1757,6 +1798,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   let unlisted: UnlistedEstimate | null = null;
   let fair: FairPrice | null = null;
   let budget: BudgetSearch | null = null;
+  let loosened: ItemTrait[] = [];
   const buildNoCompsResult = (opts: {
     status: "no_live_comps" | "thin_market";
     reason: string;
@@ -1869,6 +1911,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       recommendedStartPrice: null,
       ...(nearest ? { nearest } : {}),
       ...(comparison ? { comparison } : {}),
+      ...(loosened.length > 0 ? { loosened } : {}),
       ...(unlisted ? { unlisted } : {}),
       ...(fair ? { fair } : {}),
       ...(budget ? { budget } : {}),
@@ -1952,6 +1995,8 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const values = new Map(heuristic.modBreakdown.map((m) => [normalizeModKey(m.line), m.tier == null && m.synergyBucket !== "utility" ? Math.max(m.weightScore, 1.8) : m.weightScore]));
   const weightOf = (label: string) => {
     if (/^Rune Sockets:/.test(label)) return 0;
+    // Room for one more good modifier is worth about that modifier.
+    if (/^Open (?:prefixes|suffixes|modifiers):/.test(label)) return TOTAL_WEIGHT;
     if (isDamageNumber(label)) return MAIN_DAMAGE_WEIGHT;
     if (isDefenceNumber(label)) return TOTAL_WEIGHT;
     if (/^\d+(?:%? total|% chaos resistance| life| energy shield)/.test(label)) return TOTAL_WEIGHT;
@@ -2055,8 +2100,9 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
 
   // Uniques: read the cheapest copies first, so the ladder searches the mods that separate this copy from them.
   const searched = new Map<string, Promise<CompLevelCacheEntry>>();
+  let locks: ItemLock[] = [];
   const searchLevel = (wanted: Trade2LiveSearchParams): Promise<CompLevelCacheEntry> => {
-    const params = withoutIgnored(wanted, input.ignore, item.fracturedMods ?? []);
+    const params = withoutIgnored(withLocks(wanted, locks), input.ignore, item.fracturedMods ?? []);
     const key = JSON.stringify(params);
     const pending = searched.get(key) ?? searchCompLevel(params, league, input.trade);
     searched.set(key, pending);
@@ -2137,9 +2183,19 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const closeCopies: Array<{ level: number; url: string; divs: number[] }> = [];
   let dilutedFallbackRejected = false;
 
+  const lockable = isTablet || isWaystone || byBase.length > 0 ? [] : itemLocks(item);
+  // The player decides. If not, an item with room left is only comparable to others with that room, on its own base if enough are listed.
+  const openLocks = lockable.filter(isOpenLock);
+  const stages: ItemLock[][] = input.ignore
+    ? [lockable.filter((l) => !input.ignore!.traits?.includes(l.id))]
+    // The ladder for crafting bases looks for bare ones by itself.
+    : openLocks.length > 0 && !cleanBasePlan ? [lockable, openLocks, []] : [[]];
+  let strict = false;
+  const crowds = new Set<CompLevelCacheEntry | null>();
+
   // Dedupe identical level queries (e.g. unique/crafting-base ladders can repeat params).
   // Reports are recorded in candidate order so `levels` stays deterministic under parallel waves.
-  const queue: Array<{ i: number; candidate: CompLevelCandidate; report: CompLevelReport }> = [];
+  const queue: Array<{ i: number; candidate: CompLevelCandidate }> = [];
   const seen = new Set<string>();
   // Nobody lists the same full rare twice, and the first near search finds an equal one too: save the exact search.
   const skipExact = near.length > 0 && searchable >= (isJewel ? FULL_JEWEL_MODS : FULL_ITEM_MODS);
@@ -2148,8 +2204,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     const key = JSON.stringify(candidate.params);
     if (seen.has(key)) continue;
     seen.add(key);
-    const report: CompLevelReport = { level: i, stats: candidate.labels, total: 0, priced: 0, usable: 0 };
-    queue.push({ i, candidate, report });
+    queue.push({ i, candidate });
   }
 
   const dedupeAndSummarize = (
@@ -2286,10 +2341,15 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     if (entry.tradeUrl && !lastAttemptedUrl) lastAttemptedUrl = entry.tradeUrl;
     const { chaos, keptEntries, summary } = hydrateReport(report, entry);
     if (recordOnly) return { stop: false };
+    // A few that nearly match say more than the cheapest of a crowd that hardly does.
+    if (strict && (currentBest()?.report.usable ?? 0) >= MIN_USABLE && report.total > LISTED_AT_MOST) {
+      crowds.add(entry);
+      return { stop: true };
+    }
     if (chaos.length > 0 && chaos.length < MIN_USABLE) closeCopies.push({ level: i, url: entry.tradeUrl, divs: chaos.map(toDiv) });
     const cur = currentBest();
     // Never let looser levels overwrite a tighter level that already meets MIN_USABLE.
-    if (cur !== null && cur.report.usable >= MIN_USABLE && i > cur.level) {
+    if (cur !== null && !strict && cur.report.usable >= MIN_USABLE && i > cur.level) {
       return { stop: true };
     }
     const isDilutedFallback =
@@ -2320,33 +2380,52 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       };
     }
     // Stop as soon as level 0 meets MIN_USABLE (preserving tighter level-0 comps), or when >= minComps.
-    if (i === 0 && report.usable >= MIN_USABLE) return { stop: true };
+    if (i === 0 && !strict && report.usable >= MIN_USABLE) return { stop: true };
     // Every search counts against a tight limit, and a few near copies are enough to learn from.
-    return { stop: report.usable >= (candidate.tag === "near" ? MIN_USABLE : minComps) };
+    // A looser search than one with a crowd only finds a bigger crowd.
+    return { stop: report.usable >= (strict ? (report.total > LISTED_AT_MOST ? MIN_USABLE : ENOUGH_LOCKED) : candidate.tag === "near" ? MIN_USABLE : minComps) };
   };
 
   // Level 0 runs alone (highest hit probability), then remaining levels run in small
   // parallel waves so one slow /search no longer sits serially in front of the next.
-  let stopped = false;
-  let pointer = 0;
-  while (pointer < queue.length && !stopped) {
-    if (pointer === 0) {
-      const first = queue[0]!;
-      stopped = applyResult(await runLevel(first.i, first.candidate, first.report)).stop;
-      pointer = 1;
-      continue;
-    }
-    const wave = queue.slice(pointer, pointer + getCompLevelConcurrency());
-    pointer += wave.length;
-    const results = await Promise.all(wave.map((w) => runLevel(w.i, w.candidate, w.report)));
-    for (const r of results) {
-      if (stopped) {
-        applyResult(r, true);
+  let lockedBest: { best: BestComp; locks: ItemLock[] } | null = null;
+  for (const [s, stage] of stages.entries()) {
+    locks = stage;
+    strict = s < stages.length - 1;
+    best = null;
+    // Five searches in ten seconds is all the site allows. The exact search is the one that adds least after the locked ones.
+    const first = near.length > 0 ? near.slice(0, 2) : levelCandidates.slice(1, 2);
+    const wanted = strict ? (s === 0 ? first : first.slice(-1)) : near.length > 0 && stages.length > 1 ? first : stages.length > 1 && queue.length > 1 ? levelCandidates.slice(1) : levelCandidates;
+    const todo = queue.filter((q) => wanted.includes(q.candidate) || queue.length === 1).map((q) => ({ ...q, report: { level: q.i, stats: [...stage.map((l) => l.label), ...q.candidate.labels], total: 0, priced: 0, usable: 0 } as CompLevelReport }));
+    let stopped = false;
+    let pointer = 0;
+    while (pointer < todo.length && !stopped) {
+      if (pointer === 0 || strict) {
+        const next = todo[pointer]!;
+        stopped = applyResult(await runLevel(next.i, next.candidate, next.report)).stop;
+        pointer += 1;
         continue;
       }
-      stopped = applyResult(r).stop;
+      const wave = todo.slice(pointer, pointer + getCompLevelConcurrency());
+      pointer += wave.length;
+      const results = await Promise.all(wave.map((w) => runLevel(w.i, w.candidate, w.report)));
+      for (const r of results) {
+        if (stopped) {
+          applyResult(r, true);
+          continue;
+        }
+        stopped = applyResult(r).stop;
+      }
     }
+    const found = currentBest();
+    if (found && found.report.usable >= MIN_USABLE) lockedBest ??= { best: found, locks: stage };
+    if (stopped) break;
   }
+  // The ladder for crafting bases asks for the base and the room by itself.
+  const asked: Partial<Trade2LiveSearchParams> = currentBest()?.params ?? {};
+  loosened = lockable.filter((l) => !locks.includes(l) && (l.id === "base" ? !asked.base_type : asked.open_affixes == null)).map((l) => l.id);
+  // A few listings that meet the locks say more than many that do not.
+  if (lockedBest) ({ best, locks } = lockedBest);
   // Re-widen `best` after the closure assignments above (TypeScript flow analysis does not track them).
   best = currentBest();
 
@@ -2371,20 +2450,23 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   if (isUnique && currentBest()?.level === 0 && uniquePick && levelCandidates[1]) {
     await searchLevel(levelCandidates[1].params).catch(() => null);
   }
+  const comparedOpen = openLocks.filter((l) => !input.ignore?.traits?.includes(l.id));
+  const openLines = (open: { prefix: number; suffix: number } | undefined) =>
+    open ? comparedOpen.map((l) => openLine(l, l.id === "open_prefixes" ? open.prefix : l.id === "open_suffixes" ? open.suffix : open.prefix + open.suffix)) : [];
   const comparesSockets = item.sockets > 0 && !input.ignore?.traits?.includes("sockets");
   const seenCopies = new Map<string, { mods: readonly string[]; div: number; indexed: string | null; url: string | null }>();
   const addCopies = (entry: CompLevelCacheEntry | null) => {
     for (const it of [...(entry?.items ?? []), ...(entry?.dearer ?? [])]) {
       const chaos = toChaos(it.price, conv);
       if (chaos == null || !it.explicits) continue;
-      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
+      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...openLines(it.openAffixes), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
     }
   };
-  (await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))).forEach(addCopies);
+  (await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))).filter((e) => !crowds.has(e)).forEach(addCopies);
   // What sells by its base has nothing to compare modifier by modifier.
   const plainBase = byBase.length > 0 && (noLines || searchable === 0);
   if (!isWaystone && !isTablet && !plainBase && !onlyWeakest) {
-    const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : [])];
+    const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...comparedOpen.map((l) => openLine(l, parseInt(l.label, 10))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : [])];
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);
     comparison = compareListings(ownLines, copies, !isUnique);
@@ -2722,6 +2804,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     ...(comparison ? { comparison } : {}),
     ...(fair ? { fair } : {}),
     ...(budget ? { budget } : {}),
+    ...(loosened.length > 0 ? { loosened } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),

@@ -92,14 +92,14 @@ describe("economy/batchPricing (poe2_price_batch)", () => {
         const base = body.query?.type ?? "";
         const qid = base.includes("Stellar") ? "Q_AMU" : base.includes("Breach") ? "Q_GOOD" : "Q_CHEAP";
         return new Response(
-          JSON.stringify({ id: qid, total: 6, result: ["c1", "c2", "c3", "c4", "c5", "c6"] }),
+          JSON.stringify({ id: qid, total: 8, result: ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"] }),
           { status: 200 },
         );
       }
       if (url.includes("/api/trade2/fetch/")) {
-        if (url.includes("query=Q_AMU")) return makeCompListings(6, 5, "divine", "Stellar Amulet");
-        if (url.includes("query=Q_GOOD")) return makeCompListings(6, 1.5, "divine", "Breach Ring");
-        return makeCompListings(6, 5, "chaos", "Gold Ring");
+        if (url.includes("query=Q_AMU")) return makeCompListings(8, 5, "divine", "Stellar Amulet");
+        if (url.includes("query=Q_GOOD")) return makeCompListings(8, 1.5, "divine", "Breach Ring");
+        return makeCompListings(8, 5, "chaos", "Gold Ring");
       }
       return new Response("not found", { status: 404 });
     };

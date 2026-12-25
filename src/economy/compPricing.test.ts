@@ -11,7 +11,7 @@ import { bracketByNearestCopies, compareListings, copiedHeaderNumbers, estimateU
 import { learnFairPrice } from "./fairPrice.js";
 import { modifierWorth } from "./pricing.js";
 import { demandWorth } from "../data/modDemand-1.0.js";
-import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
+import { buildCompStats, clearCompPriceCache, itemLocks, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices, type CompPriceInput } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
   extractItemHeaderMetrics,
@@ -24,6 +24,8 @@ import { resolveTrade2StatId } from "../trade/url.js";
 const pack = loadRealQuestionPack();
 const RING = pack.fixtures.goldRing;
 const trade = (fetchImpl: typeof fetch) => ({ fetchImpl, bypassCache: true, sleepImpl: async () => {} });
+/** Nothing can be added to a mirrored item, so it is searched without its open modifiers. */
+const finished = (item: string) => `${item}\n--------\nMirrored`;
 
 beforeEach(() => {
   clearTrade2SearchCache();
@@ -419,7 +421,7 @@ describe("live-item comp pricing regressions", () => {
   it("Grim Palm keeps BOTH Cold and fractured Lightning damage in level-0 with average-based min and filters fluff mods", async () => {
     const bodies: any[] = [];
     const out = await priceItemWithComps({
-      item_text: GRIM_PALM,
+      item_text: finished(GRIM_PALM),
       liveComps: true,
       trade: trade(makeMockTradeFetch(bodies)),
     });
@@ -441,7 +443,7 @@ describe("live-item comp pricing regressions", () => {
   it("Woe Knuckle includes double-T1 flat Cold + Lightning (average min) and dual-attribute pseudo", async () => {
     const bodies: any[] = [];
     const out = await priceItemWithComps({
-      item_text: WOE_KNUCKLE,
+      item_text: finished(WOE_KNUCKLE),
       liveComps: true,
       trade: trade(makeMockTradeFetch(bodies)),
     });
@@ -457,7 +459,7 @@ describe("live-item comp pricing regressions", () => {
   it("fixes exaltedPerDivine vs chaosPerDivine conflation when chaos>exalted returns 1", async () => {
     const bodies: any[] = [];
     const out = await priceItemWithComps({
-      item_text: WOE_KNUCKLE,
+      item_text: finished(WOE_KNUCKLE),
       liveComps: true,
       trade: trade(makeMockTradeFetch(bodies, { chaosPerDiv: 30.5, chaosPerEx: 1, exPerDiv: 235 })),
     });
@@ -530,7 +532,7 @@ describe("live-item comp pricing regressions", () => {
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
 
-    const out = await priceItemWithComps({ item_text: WOE_KNUCKLE, liveComps: true, trade: trade(f) });
+    const out = await priceItemWithComps({ item_text: finished(WOE_KNUCKLE), liveComps: true, trade: trade(f) });
     expect(out.priceSource).toBe("live_comps");
     expect(bodies[0].query.type).toBe("Amethyst Ring");
     expect(bodies[1].query.type).toBeUndefined();
@@ -602,7 +604,7 @@ describe("live-item comp pricing regressions", () => {
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
 
-    const out = await priceItemWithComps({ item_text: WOE_KNUCKLE, liveComps: true, trade: trade(f) });
+    const out = await priceItemWithComps({ item_text: finished(WOE_KNUCKLE), liveComps: true, trade: trade(f) });
     expect(out.priceStatus).toBe("thin_market");
     expect(out.emptyReason).toBe("thin_comps");
     expect(out.priceSource).toBe("live_comps");
@@ -675,7 +677,7 @@ describe("live-item comp pricing regressions", () => {
       return new Response("not found", { status: 404 });
     }) as typeof fetch;
 
-    const out = await priceItemWithComps({ item_text: WOE_KNUCKLE, liveComps: true, trade: trade(f) });
+    const out = await priceItemWithComps({ item_text: finished(WOE_KNUCKLE), liveComps: true, trade: trade(f) });
     expect(out.pricingMethod).toBe("live_comps");
     expect(out.priceStatus).toBe("live_verified");
     expect(out.comps.usedLevel).toBe(1);
@@ -1680,7 +1682,7 @@ describe("Trust-2 honesty, comp integrity, and heuristic guards", () => {
     }) as typeof fetch;
 
     const out = await priceItemWithComps({
-      item_text: ITEM,
+      item_text: finished(ITEM),
       liveComps: true,
       divine_in_exalted: 250,
       chaos_per_divine: 30,
@@ -1728,7 +1730,7 @@ describe("Trust-2 honesty, comp integrity, and heuristic guards", () => {
     }) as typeof fetch;
 
     const out = await priceItemWithComps({
-      item_text: FRAC_RARE,
+      item_text: finished(FRAC_RARE),
       liveComps: true,
       divine_in_exalted: 250,
       chaos_per_divine: 30,
@@ -1907,7 +1909,7 @@ describe("PoE 2 1.0.0c live item comp pricing accuracy regressions", () => {
   it("Havoc Slicer (815 pDPS 2H Greatsword) uses rune_sockets and avoids double-constraining local phys/AS mods alongside min_pdps", async () => {
     const bodies: any[] = [];
     const out = await priceItemWithComps({
-      item_text: HAVOC_SLICER,
+      item_text: finished(HAVOC_SLICER),
       liveComps: true,
       divine_in_exalted: 250,
       chaos_per_divine: 30,
@@ -2585,5 +2587,86 @@ describe("items that sell without modifiers", () => {
   ])("searches %s", async (_what, text, query) => {
     const { bodies } = await priced(text);
     expect(bodies[0]).toMatchObject(query);
+  });
+});
+
+describe("base and open-modifier locks", () => {
+  const AMULET = [
+    "Item Class: Amulets", "Rarity: Rare", "Empyrean Heart", "Solar Amulet", "--------", "Item Level: 81", "--------",
+    "{ Implicit Modifier }", "+12(10-15) to Spirit", "--------",
+    '{ Prefix Modifier "Steady" (Tier: 3) — Attack }', "+182(168-236) to Accuracy Rating",
+    '{ Suffix Modifier "of Battle" (Tier: 1) — Attack }', "+3 to Level of all Melee Skills",
+    '{ Suffix Modifier "of the Universe" (Tier: 3) — Attribute }', "+20(19-20) to all Attributes",
+    '{ Suffix Modifier "of Bliss" (Tier: 3) — Mana }', "41(40-49)% increased Mana Regeneration Rate",
+  ].join("\n");
+  const EMPTY_PREFIX = "pseudo.pseudo_number_of_empty_prefix_mods";
+
+  /** `found(query)` says how many listings a search has. */
+  const site = (found: (query: any) => number) => {
+    const queries: any[] = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/search/")) {
+        const { query } = JSON.parse(String(init?.body));
+        queries.push(query);
+        const n = found(query);
+        return new Response(JSON.stringify({ id: `Q${queries.length}`, total: n, result: Array.from({ length: Math.min(n, 100) }, (_, k) => `r${queries.length}x${k}`) }), { status: 200 });
+      }
+      const ids = decodeURIComponent(url.split("/fetch/")[1] ?? "").split("?")[0]!.split(",");
+      return new Response(JSON.stringify({ result: ids.map((id, k) => ({
+        id,
+        listing: { price: { amount: 8 + k, currency: "divine" }, account: { name: id } },
+        item: { name: id, typeLine: "Solar Amulet", baseType: "Solar Amulet", rarity: "Rare", ilvl: 81, implicitMods: ["+12 to Spirit"], explicitMods: [
+          { description: "+3 to Level of all [Melee|Melee] Skills", mods: [{ name: "of Battle", tier: "S1" }] },
+          { description: `+${170 + k} to Accuracy Rating`, mods: [{ name: "Steady", tier: "P3" }] },
+        ] },
+      })) }), { status: 200 });
+    }) as typeof fetch;
+    return { f, queries };
+  };
+  const statIds = (query: any) => query.stats.flatMap((g: any) => g.filters.map((s: any) => s.id));
+  const run = (f: typeof fetch, ignore?: CompPriceInput["ignore"]) =>
+    priceItemWithComps({ item_text: AMULET, liveComps: true, divine_in_exalted: 250, chaos_per_divine: 30, ...(ignore ? { ignore } : {}), trade: trade(f) });
+
+  it("asks for the same base with the same room, and nothing looser when that finds enough", async () => {
+    const { f, queries } = site(() => 10);
+    const out = await run(f);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].type).toBe("Solar Amulet");
+    expect(queries[0].stats[0].filters).toContainEqual(expect.objectContaining({ id: EMPTY_PREFIX, value: { min: 2 } }));
+    expect(out.loosened).toBeUndefined();
+  });
+
+  it("does not learn from the cheap end of a crowd when a few close ones are on sale", async () => {
+    const { f, queries } = site((q) => (q.stats[1]?.value?.min === 1 ? 3774 : 4));
+    const out = await run(f);
+    expect(queries).toHaveLength(2);
+    expect(out.comparison?.listings).toHaveLength(4);
+  });
+
+  it("gives up the base before the room, and says so", async () => {
+    const { f, queries } = site((q) => (q.type ? 1 : 10));
+    const out = await run(f);
+    expect(queries.at(-1).type).toBeUndefined();
+    expect(statIds(queries.at(-1))).toContain(EMPTY_PREFIX);
+    expect(out.loosened).toEqual(["base"]);
+  });
+
+  it("never loosens what the player locked, and drops what they unlocked", async () => {
+    const strict = site(() => 0);
+    await run(strict.f, { traits: [] });
+    expect(strict.queries.length).toBeGreaterThan(0);
+    expect(strict.queries.every((q) => q.type === "Solar Amulet" && statIds(q).includes(EMPTY_PREFIX))).toBe(true);
+    const free = site(() => 0);
+    await run(free.f, { traits: ["base", "open_prefixes"] });
+    expect(free.queries.every((q) => q.type === undefined && !statIds(q).includes(EMPTY_PREFIX))).toBe(true);
+  });
+
+  it("counts a two-line modifier once and offers no room on items that cannot be crafted", () => {
+    const ids = (text: string) => itemLocks(parsePoe2Item(text)).map((l) => l.label);
+    expect(ids(AMULET)).toEqual(["Solar Amulet", "2 open prefixes"]);
+    expect(ids(AMULET.replace("+182(168-236) to Accuracy Rating", "+182(168-236) to Accuracy Rating\n20% increased Light Radius"))).toEqual(["Solar Amulet", "2 open prefixes"]);
+    expect(ids(AMULET.replace(/^\{.*\}\n/gm, "").replace("to Spirit", "to Spirit (implicit)"))).toEqual(["Solar Amulet", "2 open modifiers"]);
+    expect(ids(`${AMULET}\n--------\nCorrupted`)).toEqual(["Solar Amulet"]);
   });
 });

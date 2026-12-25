@@ -374,5 +374,6 @@ export function isMatched(roll: ComparedRoll): boolean {
 
 function lackText(roll: ComparedRoll): string {
   const stat = roll.mod.replace(/: [\d.%-]+$/, "").replace(/^(?:Adds )?[+-]?[\d.]+%?\s*(?:to [\d.]+ )?(?:to |increased |total )?/i, "");
-  return roll.theirs == null ? `no ${stat}` : `only ${roll.theirsText ?? Math.round(roll.theirs * 100) / 100}${/\d%/.test(roll.mod) ? "%" : ""} ${stat}`;
+  if (!roll.theirs) return `no ${stat.replace(/^Open/, "open")}`;
+  return `only ${roll.theirsText ?? Math.round(roll.theirs * 100) / 100}${/\d%/.test(roll.mod) ? "%" : ""} ${stat}`;
 }
