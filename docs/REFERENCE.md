@@ -37,9 +37,9 @@ Build inputs accepted by PoB2 tools (and `poe2_meta_snapshot` via `code_or_xml`)
 
 ---
 
-## 68-Tool Matrix
+## 69-Tool Matrix
 
-**Category breakdown (68 tools; the default `core` profile exposes 10 tools including the `poe2_module` progressive disclosure dispatcher):** System (2) · Memory (1) · Crafting (9) · PoB2 (17) · Regex & Filter (5) · Trade2 (10) · Economy (9) · Live & Builds (9) · Knowledge (3) · Glossary & QA (3).
+**Category breakdown (69 tools; the default `core` profile exposes 10 tools including the `poe2_module` progressive disclosure dispatcher):** System (2) · Memory (1) · Crafting (9) · PoB2 (17) · Regex & Filter (5) · Trade2 (10) · Economy (9) · Live & Builds (9) · Knowledge (4) · Glossary & QA (3).
 
 | Domain | Tool | Purpose |
 | --- | --- | --- |
@@ -106,6 +106,7 @@ Build inputs accepted by PoB2 tools (and `poe2_meta_snapshot` via `code_or_xml`)
 | **Live & Builds** | `poe2_hype_scan` | Community breakout scanner (Reddit PoE2 + optional local creator transcripts) |
 | **Live & Builds** | `poe2_import_build_file` | Parse and save `.build` / `.zip` PoE2 1.0 multi-stage build bundles |
 | **Knowledge** | `poe2_explain_mechanic` | Authoritative PoE2 1.0 mechanics and anti-hallucination rule lookup |
+| **Knowledge** | `poe2_poe2db` | Live poe2db.tw lookups: the full modifier pool of an item type (tiers, weights, essence / desecrated / corrupted / bloodmark sources) or the card and tables of any page |
 | **Knowledge** | `poe2_search_knowledge` | Full-text search across PoE2 1.0 mechanics, crafting, and 27 ascendancies |
 | **Glossary & QA** | `poe2_check_copy` | Validate PoE2 guides, alerts, and chat copy against player-natural glossary rules |
 | **Glossary & QA** | `poe2_report_outcome` | Opt-in sanitized sale reporting (`dry_run` preview supported) |
@@ -181,7 +182,7 @@ exile-mcp                                  # Start MCP stdio server (default)
 exile-mcp --http --port=8091               # Localhost (127.0.0.1) HTTP MCP + OpenAPI 3.1 server
 exile-mcp --http --host=0.0.0.0 --port=8091 --token=...  # Network-exposed HTTP server (token required)
 exile-mcp init --all [--dir <path>]        # Install configs & skills for all supported agents
-exile-mcp doctor                           # Verify Node >=24 (LTS 26), mod pools, 68 tools, 13 resources, 6 prompts
+exile-mcp doctor                           # Verify Node >=24 (LTS 26), mod pools, 69 tools, 13 resources, 6 prompts
 exile-mcp watch [--league ...] [--offline] # In-game Ctrl+C clipboard watcher for instant live Trade2 comp pricing
 exile-mcp eval [--pricing|--real]          # 33-check offline conformance, pricing backtest, or real-question evals (fixtured network)
 npm run eval:oracle                        # Independent clean-room Monte Carlo crafting oracle (6/6, zero src/crafting imports)

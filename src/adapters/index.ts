@@ -9,7 +9,7 @@ import {
 import { getExposedToolsForProfile, type McpProfile } from "../mcp/profile.js";
 
 export interface AdapterProfileOptions {
-  /** Tool profile to expose: "core" (10 tools including poe2_module) or "full" (all 68 tools). Defaults to "full". */
+  /** Tool profile to expose: "core" (10 tools including poe2_module) or "full" (all 69 tools). Defaults to "full". */
   profile?: McpProfile;
 }
 

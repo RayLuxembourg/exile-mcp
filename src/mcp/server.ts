@@ -39,6 +39,7 @@ import { patchLootFilter, type PatchLootFilterInput } from "../filter/patcher.js
 import { healAndRestyleFilter } from "../filter/restyler.js";
 import { checkPoe2Copy, POE2_GLOSSARY_RULES } from "../knowledge/glossary.js";
 import { explainMechanic, KnowledgeQueryError, searchKnowledge } from "../knowledge/search.js";
+import { fetchPoe2dbModifiers, fetchPoe2dbPage, Poe2dbError } from "../knowledge/poe2db.js";
 import { fetchPoe2WikiSummary } from "../knowledge/wiki.js";
 import { lookupEntity, type EntityInfluenceFilter } from "../knowledge/entities.js";
 import { assessBossReadiness, assessBossReadinessWithPob, type BossCharacter, type BossReadinessInput } from "../boss/readiness.js";
@@ -2296,6 +2297,24 @@ export const EXILE_MCP_TOOLS = [
     },
   },
   {
+    name: "poe2_poe2db",
+    description: "Look up live poe2db.tw data (cached 24h). With item_type: every modifier that item can roll, with tiers, weights and source (normal, essence, desecrated, corrupted, bloodmark). With name: the card and tables of any unique, base, gem, currency or keyword. Returns the page url to cite.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_type: { type: "string", description: "Item type whose modifiers to list, e.g. 'Rings', 'Gloves int', 'Two Hand Swords', 'Ruby'" },
+        name: { type: "string", description: "Page to look up instead: a unique, base, gem, currency or keyword, e.g. 'Original Sin'" },
+        search: { type: "string", description: "Only modifiers containing these words, e.g. 'chaos resistance'" },
+        source: { type: "string", description: "Only modifiers from one source, e.g. 'normal', 'essence', 'desecrated', 'corrupted', 'bloodmark'" },
+        side: { type: "string", enum: ["prefix", "suffix"], description: "Only prefixes or only suffixes" },
+        item_level: { type: "integer", description: "Only tiers that can roll at this item level" },
+        section: { type: "string", description: "With name: only the page section with this title, from section_titles" },
+        limit: { type: "integer", description: "Most modifiers (default 40) or rows per section (default 15) to return, up to 100" },
+      },
+    },
+  },
+  {
     name: "poe2_entity",
     description: "Look up a bundled PoE2 1.0 static entity (base, unique, gem, mod tier) by name, with optional ilvl, side, influence filters. Mod kind needs base_type. Exact packed fields; throws instead of guessing when nothing matches.",
     annotations: {
@@ -2545,6 +2564,7 @@ const LIVE_MARKET_TOOLS = new Set<string>([
 ]);
 
 const COMMUNITY_ESTIMATE_TOOLS = new Set<string>([
+  "poe2_poe2db",
   "poe2_boss_ev",
   "poe2_craft_odds",
   "poe2_craft_sweetspot",
@@ -5565,6 +5585,24 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
                 { toolName: name },
               ),
             };
+          }
+          case "poe2_poe2db": {
+            const text = (key: string) => (typeof args[key] === "string" && args[key].trim() ? args[key].trim() : undefined);
+            const limit = typeof args.limit === "number" ? args.limit : undefined;
+            const itemType = text("item_type");
+            const pageName = text("name");
+            if (!itemType && !pageName) throw new Poe2dbError("poe2_poe2db needs item_type (to list modifiers) or name (to look up a page).");
+            const found = itemType
+              ? await fetchPoe2dbModifiers({
+                  item_type: itemType,
+                  search: text("search"),
+                  source: text("source"),
+                  side: text("side"),
+                  item_level: typeof args.item_level === "number" ? args.item_level : undefined,
+                  limit,
+                })
+              : await fetchPoe2dbPage({ name: pageName!, section: text("section"), limit });
+            return { jsonrpc: "2.0", id, result: textResult(found, patch, { toolName: name, args }) };
           }
           case "poe2_entity": {
             const kind =

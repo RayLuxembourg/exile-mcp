@@ -16,7 +16,14 @@ export function quantile(sorted: number[], q: number): number {
   return sorted[lo]! + (sorted[Math.min(lo + 1, sorted.length - 1)]! - sorted[lo]!) * (pos - lo);
 }
 
-export const LOWER_IS_BETTER_RE = /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i;
+const PENALTY_RE =
+  /\b(?:increased|more|additional)\b.*\b(?:costs?(?! life\b)|damage taken|attribute requirements|charges used)\b|\btakes? .*\b(?:increased|more)\b.*damage|\b(?:reduced|less) (?:maximum|movement|attack|cast|skill|damage(?! taken)|armour(?! break)|evasion|energy shield|spirit|life|mana(?! cost)|rarity|quantity|area|accuracy|critical (?!damage taken)|elemental resist|experience|presence|strength|dexterity|intelligence|attributes)\b/i;
+const HARMLESS_PENALTY_RE = /\brecoup|\bon you\b|\benem(?:y|ies)\b|\bagainst you\b|\befficiency\b|\bpenalty\b|\bmonsters?\b|\b(?:bosses|traps) deal\b|\bbosses take\b/i;
+
+/** True for a drawback: "15% increased Mana Cost of Skills" is better the lower it is. A line with a minus sign is compared as a negative number instead. */
+export function isLowerBetter(line: string): boolean {
+  return PENALTY_RE.test(line) && !HARMLESS_PENALTY_RE.test(line);
+}
 
 /** A number from the top of an item, such as "Cold Damage: 91-152" or "Evasion Rating: 812". Written in lower case. */
 const HEADER_NUMBER_RE = /^([a-z][a-z' ]*): (\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)%?$/;
@@ -56,7 +63,8 @@ export function parseRoll(line: string): { template: string; value: number } {
     return { template: number[1]!, value: high == null ? low! : (low! + high) / 2 };
   }
   const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
-  return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
+  const average = nums.reduce((a, b) => a + b, 0) / (nums.length || 1);
+  return { template: key.replace(/\d+(?:\.\d+)?/g, "#").replace(/^[+-]/, "+"), value: key.startsWith("-") ? -average : average };
 }
 
 export interface NearestCopies {
@@ -86,6 +94,8 @@ export interface ComparedRoll {
   /** The numbers as printed, when one number alone would hide a range such as "91-152". */
   mineText?: string;
   theirsText?: string;
+  /** How much of the item's roll the listing has, 0 to 1. */
+  share: number;
 }
 
 export interface ComparedListing {
@@ -121,9 +131,33 @@ const MIN_BARGAIN_RIVALS = 2;
 const MAX_COMPARED_LISTINGS = 12;
 const ELEMENTAL_RES_RE = /to (?:Fire|Cold|Lightning|all Elemental|(?:Fire|Cold|Lightning) and (?:Fire|Cold|Lightning)) Resistances?$/i;
 
-/** Lines that carry a comparable number. Listings keep the granted skill apart from the modifiers. */
-function comparableLines(lines: readonly string[]): string[] {
-  return [...new Set(lines)].filter((l) => !/^Grants Skill:/i.test(l) && !LOWER_IS_BETTER_RE.test(l) && parseRoll(l).value > 0);
+interface Roll {
+  line: string;
+  value: number;
+  /** A line such as "Cannot be Frozen": an item has it or it does not. */
+  plain: boolean;
+}
+
+/** One roll per wording. Equal modifiers add up in game, so an implicit and an explicit resistance count as their total. */
+function readRolls(lines: readonly string[]): Map<string, Roll> {
+  const rolls = new Map<string, Roll>();
+  for (const line of lines) {
+    const { template, value } = parseRoll(line);
+    const known = rolls.get(template);
+    if (!known) rolls.set(template, { line, value, plain: value === 0 });
+    else if (!known.plain && !HEADER_NUMBER_RE.test(normalizeModKey(line)) && !/^Grants Skill:/i.test(line)) {
+      known.value = Math.round((known.value + value) * 100) / 100;
+      if ((known.line.match(/\d+(?:\.\d+)?/g) ?? []).length === 1) known.line = known.line.replace(/-?\d+(?:\.\d+)?/, String(known.value)).replace("+-", "-");
+    }
+  }
+  return rolls;
+}
+
+/** How much of the item's roll a listing has, 0 to 1. */
+function rollShare(mine: number, theirs: number | null, state: RollState): number {
+  if (theirs == null || state === "missing") return 0;
+  if (state !== "lower") return 1;
+  return Math.max(0, 1 - Math.abs(mine - theirs) / Math.max(Math.abs(mine), Math.abs(theirs)));
 }
 
 const divText = (n: number) => `${n >= 10 ? Math.round(n) : Math.round(n * 100) / 100} div`;
@@ -135,8 +169,8 @@ const MAIN_NUMBER_SHARE = 0.5;
 const MIN_NUMBER_SHARE = 0.25;
 
 /** Share of the item's whole damage (or defence) that each of its header numbers makes up. */
-function numberShares(lines: readonly string[]): Map<string, number> {
-  const numbers = lines.filter((l) => HEADER_NUMBER_RE.test(normalizeModKey(l))).map(parseRoll);
+function numberShares(rolls: ReadonlyMap<string, Roll>): Map<string, number> {
+  const numbers = [...rolls].filter(([, r]) => HEADER_NUMBER_RE.test(normalizeModKey(r.line))).map(([template, r]) => ({ template, value: r.value }));
   const shares = new Map<string, number>();
   for (const group of [DAMAGE_NUMBER_RE, DEFENCE_NUMBER_RE]) {
     const members = numbers.filter((n) => group.test(n.template));
@@ -150,47 +184,40 @@ const rangeText = (line: string | undefined) => line?.match(/\d+(?:\.\d+)?(?:-| 
 
 function measure(lines: readonly string[], copies: readonly Copy[], sumResistances: boolean): ComparedListing[] {
   const isRes = (l: string) => sumResistances && ELEMENTAL_RES_RE.test(normalizeModKey(l));
-  const mine = comparableLines(lines);
+  const mine = readRolls(lines.filter((l) => !isRes(l)));
   const shares = numberShares(mine);
-  const theirRolls = copies.map((c) => new Map([...new Set(c.mods)].map((l) => [parseRoll(l).template, { value: parseRoll(l).value, line: l }] as const)));
-  const showsCrit = mine.some((l) => parseRoll(l).template === "critical hit chance");
-  const own = mine.filter((l) => {
-    if (isRes(l)) return false;
+  const theirRolls = copies.map((c) => readRolls(c.mods.filter((l) => !isRes(l))));
+  const showsCrit = mine.has("critical hit chance");
+  const own = [...mine].filter(([template, { line, value, plain }]) => {
     // The total critical hit chance already contains the modifier.
-    if (showsCrit && CRIT_MOD_RE.test(normalizeModKey(l))) return false;
-    if (!HEADER_NUMBER_RE.test(normalizeModKey(l))) return true;
-    const { template, value } = parseRoll(l);
-    if ((shares.get(template) ?? 1) < MIN_NUMBER_SHARE) return false;
-    // A number that is the same everywhere belongs to the base and says nothing.
-    return theirRolls.some((t) => t.get(template)?.value !== value);
+    if (showsCrit && CRIT_MOD_RE.test(normalizeModKey(line))) return false;
+    const isNumber = HEADER_NUMBER_RE.test(normalizeModKey(line));
+    if (isNumber && (shares.get(template) ?? 1) < MIN_NUMBER_SHARE) return false;
+    // What is the same everywhere belongs to the base and says nothing.
+    if (/^Grants Skill:/i.test(line) && !theirRolls.some((t) => t.has(template))) return false;
+    if (isNumber || plain || /^Grants Skill:/i.test(line)) return theirRolls.some((t) => t.get(template)?.value !== value);
+    return true;
   });
-  const ownRes = summarizeResistances(mine.filter(isRes)).elemental;
+  const ownRes = summarizeResistances(lines.filter(isRes)).elemental;
   const total = own.length + (ownRes > 0 ? 1 : 0);
   if (total === 0) return [];
-  const templates = new Set(lines.map((l) => parseRoll(l).template));
   return copies
     .map((copy, i) => ({ copy, theirs: theirRolls[i]! }))
     .filter(({ copy }) => copy.mods.length > 0)
     .map(({ copy, theirs }) => {
-      const theirLines = [...new Set(copy.mods)];
-      const roll = (mod: string, value: number, other: number | null): ComparedRoll => ({
-        mod,
-        mine: value,
-        theirs: other,
-        state: other == null ? "missing" : other > value ? "better" : other === value ? "same" : "lower",
+      const roll = (mod: string, value: number, other: number | null): ComparedRoll => {
+        const ahead = other == null ? 0 : (other - value) * (isLowerBetter(mod) ? -1 : 1);
+        const state = other == null ? "missing" : ahead > 0 ? "better" : ahead === 0 ? "same" : "lower";
+        return { mod, mine: value, theirs: other, state, share: rollShare(value, other, state) };
+      };
+      const rolls = own.map(([template, r]) => {
+        const other = theirs.get(template);
+        const [mineText, theirsText] = r.plain ? ["yes", other && "yes"] : [rangeText(r.line), rangeText(other?.line)];
+        return { ...roll(r.line, r.value, other?.value ?? null), ...(mineText ? { mineText } : {}), ...(theirsText ? { theirsText } : {}) };
       });
-      const rolls = own.map((l) => {
-        const r = parseRoll(l);
-        const other = theirs.get(r.template);
-        const [mineText, theirsText] = [rangeText(l), rangeText(other?.line)];
-        return { ...roll(l, r.value, other?.value ?? null), ...(mineText ? { mineText } : {}), ...(theirsText ? { theirsText } : {}) };
-      });
-      const mainFarOff = own.some((l) => {
-        const { template, value } = parseRoll(l);
-        return (shares.get(template) ?? 0) >= MAIN_NUMBER_SHARE && (theirs.get(template)?.value ?? 0) < value * NEAR_COPY_SHARE;
-      });
-      if (ownRes > 0) rolls.push(roll(`${ownRes}% total elemental resistance`, ownRes, summarizeResistances(theirLines).elemental || null));
-      const share = rolls.reduce((sum, r) => sum + Math.min(1, (r.theirs ?? 0) / r.mine), 0) / total;
+      const mainFarOff = own.some(([template, r]) => (shares.get(template) ?? 0) >= MAIN_NUMBER_SHARE && (theirs.get(template)?.value ?? 0) < r.value * NEAR_COPY_SHARE);
+      if (ownRes > 0) rolls.push(roll(`${ownRes}% total elemental resistance`, ownRes, summarizeResistances([...copy.mods]).elemental || null));
+      const share = rolls.reduce((sum, r) => sum + r.share, 0) / total;
       return {
         div: copy.div,
         matched: rolls.filter(isMatched).length,
@@ -198,7 +225,7 @@ function measure(lines: readonly string[], copies: readonly Copy[], sumResistanc
         similarity: Math.round(share * 1000) / 1000,
         kind: rolls.every((r) => r.state === "better" || r.state === "same") ? "as_good" as const : share >= NEAR_COPY_SHARE && !mainFarOff ? "close" as const : "different" as const,
         rolls,
-        extras: theirLines.filter((l) => !templates.has(parseRoll(l).template) && !(ownRes > 0 && isRes(l))),
+        extras: [...[...theirs].filter(([template]) => !mine.has(template)).map(([, r]) => r.line), ...(ownRes > 0 ? [] : copy.mods.filter(isRes))],
         indexed: copy.indexed ?? null,
         url: copy.url ?? null,
       };
@@ -270,7 +297,7 @@ export function compareListings(
 
 /** Counts as having the modifier when the roll is at least 85% of the item's. */
 export function isMatched(roll: ComparedRoll): boolean {
-  return roll.theirs != null && roll.theirs >= roll.mine * MATCHED_ROLL_SHARE;
+  return roll.share >= MATCHED_ROLL_SHARE;
 }
 
 function lackText(roll: ComparedRoll): string {

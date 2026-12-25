@@ -84,7 +84,7 @@ npx -y exile-mcp@latest init --all
 npx -y exile-mcp@latest doctor
 ```
 
-Configure a single client with flags like `init --claude`, `init --cursor`, `init --codex`, or `init --t3 --global`. The default `core` profile exposes **10 core tools** (including `poe2_module` for progressive discovery); pass `--profile full` to expose all **68 tools** and **13 resources** upfront. Full setup for 15+ clients, Docker, Nix, and Kubernetes lives in [docs/MCP-CLIENTS.md](docs/MCP-CLIENTS.md).
+Configure a single client with flags like `init --claude`, `init --cursor`, `init --codex`, or `init --t3 --global`. The default `core` profile exposes **10 core tools** (including `poe2_module` for progressive discovery); pass `--profile full` to expose all **69 tools** and **13 resources** upfront. Full setup for 15+ clients, Docker, Nix, and Kubernetes lives in [docs/MCP-CLIENTS.md](docs/MCP-CLIENTS.md).
 
 <details>
 <summary>Experimental: Local / GeForce NOW Overlay (in active development)</summary>
@@ -209,7 +209,7 @@ Claude Code, Claude Desktop, Cursor, Codex, T3 Code, Cline, Roo Code, Windsurf, 
 | Crafting & pricing | [docs/CRAFTING-AND-PRICING.md](docs/CRAFTING-AND-PRICING.md) — mid-craft safety, Trade2 comps, dump tabs & `report-sale` |
 | Exact PoB2 math | [docs/POB2-SETUP.md](docs/POB2-SETUP.md) — optional PathOfBuilding-PoE2 + LuaJIT setup & fallback modes |
 | AI clients & self-hosting | [docs/MCP-CLIENTS.md](docs/MCP-CLIENTS.md) — 15+ clients, Docker, Nix & Kubernetes |
-| Complete tool & CLI index | [docs/REFERENCE.md](docs/REFERENCE.md) — all **68 tools**, **10 core**, **13 resources**, **6 prompts** |
+| Complete tool & CLI index | [docs/REFERENCE.md](docs/REFERENCE.md) — all **69 tools**, **10 core**, **13 resources**, **6 prompts** |
 | Agent installer & index | [llms-install.md](llms-install.md) · [llms.txt](llms.txt) — machine-readable setup & tool map |
 | Benchmarks & privacy | [BENCHMARKS.md](BENCHMARKS.md) · [PRIVACY.md](PRIVACY.md) · [SECURITY.md](SECURITY.md) |
 

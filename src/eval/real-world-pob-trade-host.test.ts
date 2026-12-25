@@ -1041,6 +1041,7 @@ describe("exile-mcp Real-World PoB Compare, .build/.zip Importer, Trade2, Regex,
         "poe2_meta_live",
         "poe2_prices_live",
         "poe2_creator_pulse",
+        "poe2_poe2db",
         "poe2_trade_search",
       ]);
       for (const tool of EXILE_MCP_TOOLS) {

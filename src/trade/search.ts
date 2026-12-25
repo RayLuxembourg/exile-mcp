@@ -412,6 +412,8 @@ export interface Trade2SearchItem {
   desecrated?: boolean;
   mirrored?: boolean;
   enchantMods?: string[];
+  /** "Grants Skill: Level 18 Fangs of Agnar". */
+  grantedSkills?: string[];
   implicits: string[];
   fracturedMods: string[];
   explicitMods: string[];
@@ -1051,8 +1053,13 @@ function extractModArray(raw: unknown): Array<{
     bucket: "fractured" | "desecrated" | "implicit" | "enchant" | "explicit" | null;
   }> = [];
   for (const entry of raw) {
-    const parsed = extractModText(entry);
-    if (parsed) out.push(parsed);
+    // A two-line modifier is copied from the game as two lines, so read it the same way here.
+    const text = typeof entry === "string" ? entry : (entry as { description?: unknown } | null)?.description;
+    const lines = typeof text === "string" && text.includes("\n") ? text.split("\n") : [null];
+    for (const line of lines) {
+      const parsed = extractModText(line === null ? entry : typeof entry === "string" ? line : { ...(entry as object), description: line });
+      if (parsed) out.push(parsed);
+    }
   }
   return out;
 }
@@ -1553,6 +1560,7 @@ export function normalizeTrade2Item(rawEntry: unknown): Trade2SearchItem | null 
     ...(desecrated && item.desecrated === true ? { desecrated: true } : {}),
     ...(mirrored ? { mirrored: true } : {}),
     ...(enchantMods.length > 0 ? { enchantMods } : {}),
+    ...(Array.isArray(item.grantedSkills) ? { grantedSkills: readHeaderNumbers(item.grantedSkills) } : {}),
     implicits,
     fracturedMods,
     explicitMods,

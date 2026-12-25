@@ -49,6 +49,26 @@ describe("trade/url stat resolution & league handling", () => {
     }
   });
 
+  it("finds the site's id when its wording differs from the item's, and searches both ids of a doubled modifier", () => {
+    registerTrade2DynamicStats([
+      { id: "explicit.stat_1", text: "Map contains an additional Shrine" },
+      { id: "explicit.stat_2", text: "Expeditions contain 1 buried Strongbox in Map" },
+      { id: "explicit.stat_3", text: "Grants a Test Buff\nfor # seconds" },
+      { id: "explicit.stat_4", text: "Recover #% of Testing on Kill" },
+      { id: "explicit.stat_5", text: "Recover #% of Testing on Kill (Jewel)" },
+    ]);
+    try {
+      const id = (text: string) => resolveTrade2StatId(text)?.id;
+      expect(id("Map contains 2 additional Shrines")).toBe("explicit.stat_1");
+      expect(id("Expeditions contain 2 buried Strongboxes in Map")).toBe("explicit.stat_2");
+      expect(id("Grants a Test Buff")).toBe("explicit.stat_3");
+      const { query } = buildTrade2SearchUrl({ stats: [{ id: "explicit.stat_4", min: 2 }], stats_from_any_source: true });
+      expect(JSON.stringify(query)).toContain("explicit.stat_5");
+    } finally {
+      clearTrade2DynamicStatsRegistry();
+    }
+  });
+
   it("uses the id of the item type when several share one wording", () => {
     const id = (text: string, category: string) => resolveTrade2StatId(text, { category })?.id;
     expect(id("61% more Spell Damage", "Wands")).toBe("explicit.stat_586295982");

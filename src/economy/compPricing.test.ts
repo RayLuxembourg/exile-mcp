@@ -2164,6 +2164,16 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       expect(header("Requires: Level 60")).toEqual([]);
     });
 
+    it.each([
+      ["adds up the same modifier from two places", ["+13% to Chaos Resistance", "+26% to Chaos Resistance"], ["+13% to Chaos Resistance", "+20% to Chaos Resistance"], "lower"],
+      ["treats a higher cost as worse", ["10% increased Mana Cost of Skills"], ["20% increased Mana Cost of Skills"], "lower"],
+      ["treats a smaller penalty as better", ["-17% to Fire Resistance"], ["-5% to Fire Resistance"], "better"],
+      ["treats more reduction of damage on you as better", ["20% reduced Poison Duration on you"], ["30% reduced Poison Duration on you"], "better"],
+      ["misses a modifier without a number", ["Cannot be Frozen"], ["+5 to Spirit"], "missing"],
+    ])("%s", (_, own, theirs, state) => {
+      expect(compareListings([...own, "+90 to maximum Life"], [copy(10, ...theirs, "+90 to maximum Life")], false)!.listings[0]!.rolls[0]!.state).toBe(state);
+    });
+
     it("does not call a modifier extra when the item has it too, even without a number", () => {
       const leech = "Life Leech recovers based on your Cold damage as well as Physical damage";
       const out = compareListings(["+7.29% to Critical Hit Chance", leech], [copy(10, "+7.46% to Critical Hit Chance", leech)], false)!;

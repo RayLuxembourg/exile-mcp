@@ -60,5 +60,5 @@ npx -y exile-mcp@latest econ profit-craft --max-bankroll 20
 - [Crafting & Pricing Guide](CRAFTING-AND-PRICING.md) — avoiding `Omen of Whittling` bricks, dump-tab batching, and honest backtest limits
 - [Optional PoB2 + LuaJIT Setup](POB2-SETUP.md) — Windows, macOS, and Linux setup plus exact fallback behaviors
 - [Benchmarks](../BENCHMARKS.md) — reproducible `29/30` player-bench results and offline pricing backtest notes
-- [Complete Tool & CLI Reference](REFERENCE.md) — all 68 tools, 10 core tools, and 13 resources
+- [Complete Tool & CLI Reference](REFERENCE.md) — all 69 tools, 10 core tools, and 13 resources
 - [Discord Community](https://discord.gg/s6dYqsBjGB) — setup help, crafting & PoB2 chat, bug reports, and release announcements

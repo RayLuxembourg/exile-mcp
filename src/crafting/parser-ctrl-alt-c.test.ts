@@ -5,6 +5,76 @@ import { adviseMidCraft } from "./midcraft.js";
 import { parsePoe2Item } from "./parser.js";
 
 describe("PoE2 1.0 Ctrl+Alt+C Parser & Slot-Counting Fixes", () => {
+  it("applies the boost named in a modifier's header and keeps flavour text out of a unique's modifiers", () => {
+    const ring = parsePoe2Item(`Item Class: Rings
+Rarity: Unique
+Original Sin
+Amethyst Ring
+--------
+Quality (Chaos Modifiers): +20% (augmented)
+--------
+Item Level: 79
+--------
+{ Corruption Enhancement — Mana }
+29(20-30)% increased Mana Regeneration Rate
+--------
+{ Implicit Modifier — Chaos, Resistance — 20% Increased }
++11(7-13)% to Chaos Resistance
+--------
+{ Unique Modifier — Chaos — 20% Increased }
+100% of Elemental Damage Converted to Chaos Damage
+{ Unique Modifier — Chaos, Resistance — 20% Increased }
++22(17-23)% to Chaos Resistance
+{ Unique Modifier — Chaos, Aura — 20% Increased }
+Chaos Resistance of Enemies in your Presence is 0 — Unscalable Value
+--------
+Innocence rose to godhood not on inspired faith,
+but on the vilification and hatred of another.
+--------
+Corrupted`);
+    expect(ring.enchants).toEqual(["29% increased Mana Regeneration Rate"]);
+    expect(ring.implicits).toEqual(["+13% to Chaos Resistance"]);
+    expect(ring.explicits).toEqual(["120% of Elemental Damage Converted to Chaos Damage", "+26% to Chaos Resistance", "Chaos Resistance of Enemies in your Presence is 0"]);
+
+    const charm = parsePoe2Item(`Item Class: Charms
+Rarity: Unique
+Breath of the Mountains
+Sapphire Charm
+--------
+Lasts 4.70 Seconds
+--------
+Item Level: 72
+--------
+Used when you take Cold damage from a Hit (implicit)
+--------
+15% reduced Charges per use
+Grants a Power Charge on use
+--------
+"To scrape the sky,
+is to know true freedom."
+- Mutewind saying
+--------
+Used automatically when condition is met. Can only hold charges while in belt.`);
+    expect(charm.explicits).toEqual(["15% reduced Charges per use", "Grants a Power Charge on use"]);
+
+    const jewel = parsePoe2Item(`Item Class: Jewels
+Rarity: Unique
+From Nothing
+Diamond
+--------
+Radius: Small
+--------
+Item Level: 80
+--------
+Passives in Radius of Elemental Equilibrium can be Allocated
+without being connected to your tree
+--------
+They clawed their way up from the agonising depths of nonexistence.
+--------
+Place into an allocated Jewel Socket on the Passive Skill Tree.`);
+    expect(jewel.explicits).toEqual(["Passives in Radius of Elemental Equilibrium can be Allocated", "without being connected to your tree"]);
+  });
+
   it("parses Magic Razor-sharp Gold Ring of the Ice without leaking { Implicit Modifier } into explicits and reports rare_open_*", () => {
     const raw = `Item Class: Rings
 Rarity: Magic

@@ -49,6 +49,20 @@ function isFlavourTextLine(line: string): boolean {
   return true;
 }
 
+const TAGGED_LINE_RE = /\((?:implicit|enchant|rune|crafted|fractured|desecrated)\)\s*$/i;
+const STATUS_LINE_RE = /^(?:Corrupted|Twice Corrupted|Sanctified|Mirrored|Unidentified|Split|Fractured(?:\s+Item)?)$/i;
+
+/** A unique's flavour text is the last block of prose below its modifiers. Returns -1 when there is none. */
+function flavourSectionIndex(sections: readonly (readonly string[])[]): number {
+  const isMod = (l: string) => !META_LINE_RE.test(l) && !STATUS_LINE_RE.test(l) && !TAGGED_LINE_RE.test(l) && !/^Grants Skill:/i.test(l);
+  const blocks = sections.map((lines, i) => ({ i, lines })).slice(1).filter(({ lines }) => lines.some(isMod) && !/^(?:Right click|Place (?:into|this)|Can be used|Used automatically)\b/i.test(lines[0]!));
+  const last = blocks.at(-1);
+  if (!last || blocks.length < 2 || last.lines.every((l) => isKnownModWording(l)) || last.lines.some((l) => /^\{.*\}$/.test(l) || !isMod(l))) return -1;
+  // A quote with its source ("- Icius Perandus, Antiquities Collection, Item 3") may hold numbers.
+  const isQuote = last.lines.some((l) => /^[-–—]\s?[A-Z]/.test(l));
+  return isQuote || !last.lines.some((l) => /\d/.test(l)) ? last.i : -1;
+}
+
 /** Bases-pack `type` -> in-game `Item Class:` label, for copies that omit the header line. */
 const ITEM_CLASS_BY_BASE_TYPE: Record<string, string> = {
   Amulet: "Amulets", Belt: "Belts", "Body Armour": "Body Armours", Boots: "Boots", Bow: "Bows",
@@ -150,7 +164,7 @@ const BRACE_DESECRATED_WORD_RE = /\bdesecrated\b/i;
 const BRACE_FRACTURED_WORD_RE = /\bfractured\b/i;
 const BRACE_CRAFTED_WORD_RE = /\bcrafted\b/i;
 const BRACE_IMPLICIT_RE = /^\{\s*(?:(?:Corruption|Vaal|Sanctified)\s+)?Implicit(?:\s+Modifier)?\b/i;
-const BRACE_ENCHANT_RE = /^\{\s*(?:Enhancement|Enchant(?:ment)?(?:\s+Modifier)?)\b/i;
+const BRACE_ENCHANT_RE = /^\{\s*(?:(?:Corruption\s+)?Enhancement|Enchant(?:ment)?(?:\s+Modifier)?)\b/i;
 const BRACE_RUNE_RE = /^\{\s*(?:Rune\s+Modifier|Soul\s+Core\s+Modifier|Augmentation(?:\s+Modifier)?|Socketed(?:\s+Modifier)?|Bonded(?:\s+(?:Rune|Modifier))?)\b/i;
 const BRACE_DESECRATED_RE = /^\{\s*Desecrated\s+Modifier\b/i;
 const BRACE_CRAFTED_RE = /^\{\s*Crafted\s+Modifier\b/i;
@@ -260,7 +274,7 @@ function tryConsumeEndgameMetaLine(
 }
 
 const META_LINE_RE =
-  /^(?:Item Class:|Rarity:|Quality(?:\s*\([^)]+\))?:|Catalyst:|CatalystQuality:|Physical Damage:|Physical Dmg:|Elemental Damage:|Elemental Dmg:|Fire Damage:|Cold Damage:|Lightning Damage:|Chaos Damage:|Chaos Dmg:|Critical Hit Chance:|Crit Chance:|Base Critical Hit Chance:|Critical Strike Chance:|Attacks per Second:|Weapon Range:|Reload Time:|Trap Throwing Time:|Trap Cooldown:|Trap Trigger Radius:|Mine Throwing Time:|Armour:|Evasion(?:\s+Rating)?:|Energy Shield:|Ward:|Block [Cc]hance:|Spirit:|Charm Slots:|Charges:|Duration:|Lasts\b|Consumes\b|Currently has\b|Requires(?:\s*:|\s+Level\b)|Requirements:|Level:|LevelReq:|Str:|Dex:|Int:|Strength:|Dexterity:|Intelligence:|Unique ID:|Sockets:|Rune:|Implicits:|Item Level:|Area Level:|Waystone Tier:|Revives Available:|Pack Size:|Monster Effectiveness:|Item Rarity:|Monster Rarity:|Magic Monsters:|Rare Monsters:|Waystone Drop Chance:|Experience Gained:|Uses(?:\s+Remaining)?:|Monster Level:|Note:|Unidentified$|Can be used in a\b|Place into\b|Right click\b|Shift click\b|Stack Size:|Radius:|Limited to:|Variant:|Selected Variant:|League:|Crafted:|Prefix:|Suffix:|ArmourBasePercentile:|EvasionBasePercentile:|EnergyShieldBasePercentile:|Memory Strands:|-{3,}$)/i;
+  /^(?:Item Class:|Rarity:|Quality(?:\s*\([^)]+\))?:|Catalyst:|CatalystQuality:|Physical Damage:|Physical Dmg:|Elemental Damage:|Elemental Dmg:|Fire Damage:|Cold Damage:|Lightning Damage:|Chaos Damage:|Chaos Dmg:|Critical Hit Chance:|Crit Chance:|Base Critical Hit Chance:|Critical Strike Chance:|Attacks per Second:|Weapon Range:|Reload Time:|Trap Throwing Time:|Trap Cooldown:|Trap Trigger Radius:|Mine Throwing Time:|Armour:|Evasion(?:\s+Rating)?:|Energy Shield:|Ward:|Block [Cc]hance:|Spirit:|Charm Slots:|Charges:|Duration:|Lasts\b|Recovers [\d.,]+ (?:Life|Mana) (?:over|every)\b|Consumes \d|Currently has\b|Requires(?:\s*:|\s+Level\b)|Requirements:|Level:|LevelReq:|Str:|Dex:|Int:|Strength:|Dexterity:|Intelligence:|Unique ID:|Sockets:|Rune:|Implicits:|Item Level:|Area Level:|Waystone Tier:|Revives Available:|Pack Size:|Monster Effectiveness:|Item Rarity:|Monster Rarity:|Magic Monsters:|Rare Monsters:|Waystone Drop Chance:|Experience Gained:|Uses(?:\s+Remaining)?:|Monster Level:|Note:|Unidentified$|Can be used in a\b|Place (?:into|this)\b|Used automatically\b|Right click\b|Shift click\b|Stack Size:|Radius:|Limited to:|Variant:|Selected Variant:|League:|Crafted:|Prefix:|Suffix:|ArmourBasePercentile:|EvasionBasePercentile:|EnergyShieldBasePercentile:|Memory Strands:|-{3,}$)/i;
 
 const POB_DETECT_RE = /^(?:Implicits:\s*\d+|Item Level:|Quality:|Sockets:|LevelReq:|Unique ID:|Rune:)/i;
 const CLEAN_ROLL_RANGE_RE = /(?<=\d)\([+-]?\d+(?:\.\d+)?(?:-[+-]?\d+(?:\.\d+)?)?\)/g;
@@ -268,6 +282,17 @@ const CLEAN_BRACE_TAG_RE = /\{[^}]+\}/g;
 const CLEAN_PAREN_TAG_RE = /\s*\((?:fractured|desecrated|implicit|crafted|enchant|rune|unscalable|augmented|local)\)/gi;
 const CLEAN_UNSCALABLE_VALUE_RE = /\s*[—–-]\s*Unscalable\s+Value\s*$/i;
 const MULTI_WS_RE = /\s+/g;
+/** Catalyst quality on a modifier header: "{ Unique Modifier — Chaos — 20% Increased }". */
+const BRACE_BOOST_RE = /(\d+)% Increased\s*\}$/i;
+
+/** Detailed copies print the roll before quality; the item, plain copies and the trade site all show it with quality. */
+function applyModBoost(line: string, percent: number): string {
+  if (percent === 0 || CLEAN_UNSCALABLE_VALUE_RE.test(line)) return line;
+  return line.replace(CLEAN_ROLL_RANGE_RE, "").replace(/\d+(?:\.\d+)?/g, (n) => {
+    const scale = 10 ** (n.split(".")[1]?.length ?? 0);
+    return String(Math.floor((Math.round(Number(n) * scale) * (100 + percent)) / 100) / scale);
+  });
+}
 
 function parseBraceHeaderLine(line: string): {
   section: CtrlAltSection | null;
@@ -414,6 +439,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
     let pendingGroupId: number | null = null;
     let pendingFractured = false;
     let pendingCrafted = false;
+    let pendingBoost = 0;
 
     const resetPending = () => {
       pendingSection = null;
@@ -421,6 +447,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
       pendingGroupId = null;
       pendingFractured = false;
       pendingCrafted = false;
+      pendingBoost = 0;
     };
 
     for (const rawLine of lines) {
@@ -524,6 +551,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
         pendingGroupId = hdr.groupId;
         pendingFractured = hdr.fractured;
         pendingCrafted = hdr.crafted;
+        pendingBoost = Number(line.match(BRACE_BOOST_RE)?.[1] ?? 0);
         if (hdr.fractured) fractured = true;
         continue;
       }
@@ -543,7 +571,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
       const hasDesecrated = /\{desecrated\}|\(desecrated\)/i.test(line);
       const hasEnchant = /\{enchant\}|\(enchant\)/i.test(line);
       const hasRune = /\{rune\}|\(rune\)/i.test(line);
-      const cleaned = cleanModLine(line);
+      const cleaned = cleanModLine(applyModBoost(line, pendingBoost));
       if (!cleaned || /^"/.test(cleaned)) continue;
 
       if (implicitsRemaining > 0) {
@@ -584,12 +612,15 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
       baseType = rarity === "magic" ? resolveMagicBaseType(headerTitleLines[0]!) : headerTitleLines[0]!;
     }
   } else {
-    for (const lines of sections.slice(1)) {
+    const flavour = rarity === "unique" ? flavourSectionIndex(sections) : -1;
+    for (const [index, lines] of sections.entries()) {
+      if (index === 0 || index === flavour) continue;
       let pendingSection: CtrlAltSection | null = null;
       let pendingHint: { side: AffixSide; tier?: number } | null = null;
       let pendingGroupId: number | null = null;
       let pendingFractured = false;
       let pendingCrafted = false;
+      let pendingBoost = 0;
       // Flavour text always sits in its own section, so prose next to a rolled mod is a mod
       // ("Life Leech recovers based on your Cold damage as well as Physical damage").
       const isModSection = lines.some((l) => /\d/.test(l) && !META_LINE_RE.test(l) && !isFlavourProseLine(l));
@@ -600,6 +631,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
         pendingGroupId = null;
         pendingFractured = false;
         pendingCrafted = false;
+        pendingBoost = 0;
       };
 
       for (const line of lines) {
@@ -665,6 +697,7 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
           pendingGroupId = hdr.groupId;
           pendingFractured = hdr.fractured;
           pendingCrafted = hdr.crafted;
+          pendingBoost = Number(line.match(BRACE_BOOST_RE)?.[1] ?? 0);
           if (hdr.fractured) fractured = true;
           continue;
         }
@@ -688,11 +721,11 @@ export function parsePoe2Item(raw: string): ParsedPoe2ItemWithCatalyst {
         if (/^"/.test(line)) continue;
         const underBraceHeader =
           pendingSection != null || pendingHint != null || pendingFractured || pendingCrafted;
-        if (!underBraceHeader && !isModSection && isFlavourTextLine(line)) {
+        if (!underBraceHeader && !isModSection && flavour < 0 && isFlavourTextLine(line)) {
           resetPending();
           continue;
         }
-        const cleaned = cleanModLine(line);
+        const cleaned = cleanModLine(applyModBoost(line, pendingBoost));
         if (!cleaned) continue;
 
         if (isImplicitLine || pendingSection === "implicit") {

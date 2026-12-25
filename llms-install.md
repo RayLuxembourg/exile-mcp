@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Players](docs/PLAYERS.md) · [Overlay & GFN](docs/OVERLAY-AND-GFN.md) · [Client setup](docs/MCP-CLIENTS.md) · [Tool reference](docs/REFERENCE.md)
 
-Use this guide to install `exile-mcp` and verify the MCP connection. The package requires Node.js 24 or later. The default `core` profile exposes **10 core tools** (9 direct + `poe2_module`), with **68 tools** and **13 resources** available total. Use `--profile=full` to advertise all 68 tools upfront.
+Use this guide to install `exile-mcp` and verify the MCP connection. The package requires Node.js 24 or later. The default `core` profile exposes **10 core tools** (9 direct + `poe2_module`), with **69 tools** and **13 resources** available total. Use `--profile=full` to advertise all 69 tools upfront.
 
 ## 0. Autonomous Agent Quick-Run Checklist
 
@@ -106,7 +106,7 @@ npx -y exile-mcp@latest init --all             # Configure all workspace clients
 
 ### Tool Surface Profiles (`core` Default vs `--profile=full`)
 
-By default (`--profile=core`), `exile-mcp` exposes **10 core tools** (`exile-mcp_status`, `poe2_search_knowledge`, `poe2_craft_next`, `poe2_craft_plan`, `poe2_craft_coach`, `poe2_pob_audit`, `poe2_price_item`, `poe2_trade_search`, `poe2_memory`, and `poe2_module`) so clients do not load all 68 schemas upfront. Use `poe2_module` (`action: "list" | "search" | "describe" | "call" | "batch"`) to discover and run all 68 tools across the 8 modules (`knowledge`, `crafting`, `pob`, `trade`, `economy`, `filter`, `meta`, `memory`), or pass `--profile=full` (or `EXILE_MCP_PROFILE=full`) to expose all 68 tools directly.
+By default (`--profile=core`), `exile-mcp` exposes **10 core tools** (`exile-mcp_status`, `poe2_search_knowledge`, `poe2_craft_next`, `poe2_craft_plan`, `poe2_craft_coach`, `poe2_pob_audit`, `poe2_price_item`, `poe2_trade_search`, `poe2_memory`, and `poe2_module`) so clients do not load all 68 schemas upfront. Use `poe2_module` (`action: "list" | "search" | "describe" | "call" | "batch"`) to discover and run all 69 tools across the 8 modules (`knowledge`, `crafting`, `pob`, `trade`, `economy`, `filter`, `meta`, `memory`), or pass `--profile=full` (or `EXILE_MCP_PROFILE=full`) to expose all 69 tools directly.
 
 ### Streamable HTTP + OpenAPI 3.1.0 REST Mode
 
@@ -132,7 +132,7 @@ None of these are required to start or use `exile-mcp`:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `EXILE_MCP_PROFILE` | `core` | MCP tool profile: `core` (10 core tools: 9 direct + `poe2_module` progressive disclosure) or `full` (all 68 tools upfront) |
+| `EXILE_MCP_PROFILE` | `core` | MCP tool profile: `core` (10 core tools: 9 direct + `poe2_module` progressive disclosure) or `full` (all 69 tools upfront) |
 | `EXILE_MCP_POB_SRC` | Auto-detected | Path to a local `PathOfBuilding-PoE2` install/checkout for headless LuaJIT simulations |
 | `LUAJIT` | `luajit` on `PATH` | Path to the `luajit` binary for headless PoB2 calculations |
 | `POB_ENGINE_URL` | _(unset)_ | Optional HTTP PoB2 engine endpoint (`POST /op`) instead of local LuaJIT |

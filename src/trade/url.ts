@@ -2151,6 +2151,20 @@ const DYNAMIC_DOMAIN_PRIORITY: readonly string[] = [
   "skill",
 ];
 
+/** The site's wording when it only differs in plurals, signs or "an additional" for "1 additional". */
+const DYNAMIC_LOOSE_MAP = new Map<string, DynamicTrade2StatEntry[]>();
+
+function loosenStatText(folded: string): string {
+  return folded
+    .replace(/ \((?:jewel|charm|flask)\)$/, "")
+    .replace(/\ban additional\b/g, "# additional")
+    .replace(/(?<![a-z#])\d+/g, "#")
+    .replace(/[+-](?=#)/g, "")
+    .replace(/ies\b/g, "y")
+    .replace(/(x|ss|sh)es\b/g, "$1")
+    .replace(/([a-z]{2})s\b/g, "$1");
+}
+
 /**
  * Registers dynamic Trade2 stat entries (populated from live `/api/trade2/data/stats` or tests).
  */
@@ -2163,8 +2177,11 @@ export function registerTrade2DynamicStats(entries: Array<{ id: string; text: st
     const domain = dotIdx > 0 ? id.slice(0, dotIdx).toLowerCase() : "explicit";
     const entry: DynamicTrade2StatEntry = { id, text, domain };
     DYNAMIC_STATS_BY_ID.set(id, entry);
-    const folded = foldStatText(text);
+    // A copied item prints a two-line modifier as two lines; the first one names it.
+    const folded = foldStatText(text.split("\n")[0]!);
     if (!folded) continue;
+    const looseKey = loosenStatText(folded);
+    DYNAMIC_LOOSE_MAP.set(looseKey, [...(DYNAMIC_LOOSE_MAP.get(looseKey) ?? []), entry]);
     const bucket = DYNAMIC_STATS_MAP.get(folded);
     if (bucket) {
       if (!bucket.some((x) => x.id === id)) bucket.push(entry);
@@ -2177,11 +2194,18 @@ export function registerTrade2DynamicStats(entries: Array<{ id: string; text: st
 /** Signed-out searches with more either/or groups than this are refused as "too complex". */
 const MAX_ANY_SOURCE_STATS = 2;
 
-/** An explicit filter skips desecrated and crafted copies of the same modifier, which have their own ids. */
+/** An explicit filter skips desecrated and crafted copies of the same modifier, which have their own ids. A few modifiers also have two ids for the same words. */
 function anySourceIds(id: string): string[] {
   if (!id.startsWith("explicit.")) return [id];
-  return [id, ...["desecrated", "crafted"].map((d) => id.replace("explicit.", `${d}.`)).filter((x) => DYNAMIC_STATS_BY_ID.has(x))];
+  const text = DYNAMIC_STATS_BY_ID.get(id)?.text;
+  // The site's "(Jewel)", "(Charm)" and "(Flask)" labels are unreliable: rings use the first, flasks the second.
+  const bare = (t: string | undefined) => t?.replace(/ \((?:Jewel|Charm|Flask)\)$/, "");
+  const twins = text ? [...DYNAMIC_STATS_BY_ID.values()].filter((e) => e.domain === "explicit" && bare(e.text) === bare(text) && e.id !== id).map((e) => e.id) : [];
+  return [id, ...twins, ...["desecrated", "crafted"].map((d) => id.replace("explicit.", `${d}.`)).filter((x) => DYNAMIC_STATS_BY_ID.has(x))];
 }
+
+/** Two ids for the same words: asking for one of them hides half of the listings. */
+const hasTwin = (ids: readonly string[]) => ids.filter((x) => x.startsWith("explicit.")).length > 1;
 
 /**
  * Returns true if dynamic `/api/trade2/data/stats` entries have been registered.
@@ -2194,6 +2218,7 @@ export function hasTrade2DynamicStats(): boolean {
  * Clears the dynamic `/api/trade2/data/stats` registry.
  */
 export function clearTrade2DynamicStatsRegistry(): void {
+  DYNAMIC_LOOSE_MAP.clear();
   DYNAMIC_STATS_MAP.clear();
   DYNAMIC_STATS_BY_ID.clear();
 }
@@ -2433,8 +2458,11 @@ export function resolveTrade2StatId(raw: string, ctx?: StatResolveContext): Stat
   const folded = foldStatText(trimmed);
   if (!folded) return null;
 
+  const live = DYNAMIC_STATS_MAP.get(folded);
+  // The trade site's own list wins over the built-in one, whose ids can be out of date.
+  const isLive = (id: string) => !live || live.some((e) => e.id.replace(/^\w+\./, "") === id.replace(/^\w+\./, ""));
   const exact = EXACT_STAT_MAP.get(folded);
-  if (exact) {
+  if (exact && isLive(pickEntryId(exact, trimmed, ctx))) {
     const baseId = pickEntryId(exact, trimmed, ctx);
     const id = applyStatDomainOverride(baseId, domain);
     const scope = resolveCritScope(exact, baseId, trimmed, ctx);
@@ -2442,18 +2470,23 @@ export function resolveTrade2StatId(raw: string, ctx?: StatResolveContext): Stat
   }
 
   const alias = ALIAS_STAT_MAP.get(folded);
-  if (alias) {
+  if (alias && isLive(pickEntryId(alias, trimmed, ctx))) {
     const baseId = pickEntryId(alias, trimmed, ctx);
     const id = applyStatDomainOverride(baseId, domain);
     const scope = resolveCritScope(alias, baseId, trimmed, ctx);
     return { id, text: alias.text, matchType: "alias", ...(scope ? { scope } : {}) };
   }
 
-  const dynamicHits = DYNAMIC_STATS_MAP.get(folded);
-  if (dynamicHits && dynamicHits.length > 0) {
-    const picked = pickDynamicStatEntry(dynamicHits, domain);
+  if (live && live.length > 0) {
+    const picked = pickDynamicStatEntry(live, domain);
     const id = domain && picked.domain !== domain ? applyStatDomainOverride(picked.id, domain) : picked.id;
     return { id, text: picked.text, matchType: "exact" };
+  }
+
+  const loose = DYNAMIC_LOOSE_MAP.get(loosenStatText(folded));
+  if (loose) {
+    const picked = pickDynamicStatEntry(loose, domain);
+    return { id: domain && picked.domain !== domain ? applyStatDomainOverride(picked.id, domain) : picked.id, text: picked.text, matchType: "alias" };
   }
 
   // Controlled high-precision token similarity fallback (never guesses across unrelated mods)
@@ -3036,7 +3069,7 @@ export function buildTrade2SearchUrl(params: Trade2SearchParams, defaultLeague?:
     }
   }
   const anySourceFilters = params.stats_from_any_source
-    ? andStats.filters.map((filter) => ({ filter, ids: anySourceIds(String(filter.id)) })).filter((x) => x.ids.length > 1).slice(0, MAX_ANY_SOURCE_STATS)
+    ? andStats.filters.map((filter) => ({ filter, ids: anySourceIds(String(filter.id)) })).filter((x) => x.ids.length > 1).sort((a, b) => Number(hasTwin(b.ids)) - Number(hasTwin(a.ids))).slice(0, MAX_ANY_SOURCE_STATS)
     : [];
   const combinedAndFilters = [...andStats.filters.filter((f) => !anySourceFilters.some((x) => x.filter === f)), ...extraAndFilters];
   if (combinedAndFilters.length) {

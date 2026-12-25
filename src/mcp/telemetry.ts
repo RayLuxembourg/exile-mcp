@@ -2263,6 +2263,7 @@ const TOOL_SAFE_ARGS_ALLOWLIST: Record<string, ReadonlyArray<string>> = {
   poe2_filter_generate: ["strictness", "theme", "show_exceptional", "min_waystone_tier", "include_inflation_guard", "gfn_safe", "compact", "gfn_sound_mode"],
   poe2_filter_restyle: ["theme", "heal_deprecated", "inject_build_bases", "extra_hide_below_ex", "gfn_safe", "compact", "gfn_sound_mode"],
   poe2_client_log: ["max_recent"],
+  poe2_poe2db: ["source", "side", "item_level", "limit"],
   poe2_entity: ["kind", "ilvl", "side", "influence", "limit", "base_type"],
 };
 
