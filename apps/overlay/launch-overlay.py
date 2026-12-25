@@ -265,7 +265,8 @@ class OverlayVisibility:
         self.title = title
         self.shown = True
         self.pinned = False
-        self.home = 0  # the window the HUD belongs over, normally the game
+        # The window the HUD belongs over, normally the game.
+        self.home = int(self.user32.GetForegroundWindow() or 0)
         self._return_with_home = False
 
     def show(self) -> None:
@@ -294,11 +295,11 @@ class OverlayVisibility:
         else:
             self.show()
 
-    def _game_in_front(self) -> bool:
+    def _home_is_game(self) -> bool:
         import ctypes
 
         title = ctypes.create_unicode_buffer(64)
-        self.user32.GetWindowTextW(self.user32.GetForegroundWindow(), title, 64)
+        self.user32.GetWindowTextW(self.home, title, 64)
         return title.value.startswith("Path of Exile")
 
     def _pressed(self) -> tuple[bool, bool]:
@@ -339,7 +340,11 @@ class OverlayVisibility:
             if _find_overlay_hwnd(self.title):
                 break
             stop_event.wait(0.15)
-        if self._game_in_front():
+        # Windows activates a new window even when it starts hidden, so give the keyboard back.
+        stop_event.wait(1.0)
+        if int(self.user32.GetForegroundWindow() or 0) == _find_overlay_hwnd(self.title) and self.home:
+            self.user32.SetForegroundWindow(self.home)
+        if self._home_is_game():
             self.shown = False
         else:
             self.show()
