@@ -19,6 +19,11 @@ export const GATEWAY_CIRCUIT_COOLDOWN_MS = 60_000;
 /** How long a per-policy Cloudflare challenge circuit stays open (fail-closed, 5 minutes). */
 export const CLOUDFLARE_CIRCUIT_COOLDOWN_MS = 5 * 60_000;
 const MAX_HIT_HISTORY_RETAIN_MS = 60 * 60 * 1000;
+/** The site-wide block lasts 10 minutes and no header announces its limit, so searches are counted over that window. */
+const SITE_WINDOW_MS = 10 * 60_000;
+/** A learned budget is dropped after a day, so a changed limit is noticed. */
+const SITE_BUDGET_TTL_MS = 24 * 60 * 60_000;
+const MIN_SITE_BUDGET = 8;
 
 export type RateLimitRuleKind = "Ip" | "Account" | (string & {});
 
@@ -55,6 +60,13 @@ export interface PolicyRateState {
   nextSeq: number;
   lastHeaderSeq: number;
   lastPenaltySeq: number;
+  siteBudget?: SiteBudget;
+}
+
+/** Searches that fit before the site blocks this IP outright, learned from such a block. */
+export interface SiteBudget {
+  max: number;
+  learnedAtMs: number;
 }
 
 export interface PersistedRateLimitFile {
@@ -67,6 +79,7 @@ export interface PersistedRateLimitFile {
       tiers: RateLimitTierState[];
       hasObservedHeaders: boolean;
       updatedAtMs: number;
+      siteBudget?: SiteBudget;
     }
   >;
 }
@@ -223,8 +236,27 @@ export function countTierUsage(state: PolicyRateState, tier: RateLimitTierState,
   return localCount + extActive;
 }
 
+const activeSiteBudget = (state: Pick<PolicyRateState, "siteBudget">, nowMs: number): SiteBudget | undefined =>
+  state.siteBudget && nowMs - state.siteBudget.learnedAtMs < SITE_BUDGET_TTL_MS ? state.siteBudget : undefined;
+
+/** Remembers how many searches led to a site-wide block, so the next one is avoided. */
+export function learnSiteBudget(nowMs: number, statePath: string | null): void {
+  const state = getOrCreatePolicyState(POLICY_TRADE_SEARCH);
+  const used = state.hitRecords.filter((h) => h.ts > nowMs - SITE_WINDOW_MS && h.ts <= nowMs).length;
+  // Few recorded searches mean other software on this IP caused the block; that says nothing about our share.
+  if (used <= MIN_SITE_BUDGET) return;
+  const known = activeSiteBudget(state, nowMs)?.max ?? Infinity;
+  state.siteBudget = { max: Math.max(MIN_SITE_BUDGET, Math.min(known, used - 2)), learnedAtMs: nowMs };
+  if (statePath) syncPolicyStateToDisk(statePath, nowMs);
+}
+
 export function computeTierWaitMs(state: PolicyRateState, nowMs: number): number {
   let waitMs = 0;
+  const budget = activeSiteBudget(state, nowMs);
+  if (budget) {
+    const recent = state.hitRecords.map((h) => h.ts).filter((ts) => ts > nowMs - SITE_WINDOW_MS && ts <= nowMs).sort((a, b) => a - b);
+    if (recent.length >= budget.max) waitMs = recent[recent.length - budget.max]! + SITE_WINDOW_MS - nowMs;
+  }
   for (const tier of state.tiers) {
     if (tier.maxHits <= 0 || tier.periodSec <= 0) continue;
     const periodMs = tier.periodSec * 1000;
@@ -261,7 +293,7 @@ export function computeTierWaitMs(state: PolicyRateState, nowMs: number): number
 
 export function pruneHitRecords(state: PolicyRateState, nowMs: number): void {
   const maxPeriodMs = state.tiers.reduce((acc, t) => Math.max(acc, t.periodSec * 1000), 60_000);
-  const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(60_000, maxPeriodMs));
+  const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(SITE_WINDOW_MS, maxPeriodMs));
   if (state.hitRecords.length > 0 && state.hitRecords[0]!.ts <= cutoff) {
     state.hitRecords = state.hitRecords.filter((h) => h.ts > cutoff);
   }
@@ -308,8 +340,9 @@ export function syncPolicyStateFromDisk(statePath: string, nowMs: number): void 
       (acc, t) => Math.max(acc, (t.periodSec ?? 60) * 1000),
       60_000,
     );
-    const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(60_000, maxPeriodMs));
+    const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(SITE_WINDOW_MS, maxPeriodMs));
     local.blockedUntilMs = Math.max(local.blockedUntilMs, Number(remote.blockedUntilMs) || 0);
+    if ((remote.siteBudget?.learnedAtMs ?? 0) > (local.siteBudget?.learnedAtMs ?? 0)) local.siteBudget = { ...remote.siteBudget! };
     local.hitRecords = mergeHitRecords(
       local.hitRecords,
       Array.isArray(remote.hitRecords) ? remote.hitRecords : [],
@@ -339,13 +372,14 @@ export function syncPolicyStateToDisk(statePath: string, nowMs: number): void {
       pruneHitRecords(local, nowMs);
       const prev = outPolicies[policyKey];
       const maxPeriodMs = local.tiers.reduce((acc, t) => Math.max(acc, t.periodSec * 1000), 60_000);
-      const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(60_000, maxPeriodMs));
+      const cutoff = nowMs - Math.min(MAX_HIT_HISTORY_RETAIN_MS, Math.max(SITE_WINDOW_MS, maxPeriodMs));
       const mergedHits = mergeHitRecords(local.hitRecords, prev?.hitRecords ?? [], cutoff);
       const blockedUntilMs = Math.max(local.blockedUntilMs, prev?.blockedUntilMs ?? 0);
       const keepTiers = prev && (prev.updatedAtMs ?? 0) > local.updatedAtMs ? prev.tiers : local.tiers;
       const keepObserved =
         prev && (prev.updatedAtMs ?? 0) > local.updatedAtMs ? prev.hasObservedHeaders : local.hasObservedHeaders;
       const updatedAtMs = Math.max(local.updatedAtMs, prev?.updatedAtMs ?? 0);
+      const siteBudget = (prev?.siteBudget?.learnedAtMs ?? 0) > (local.siteBudget?.learnedAtMs ?? 0) ? prev!.siteBudget : local.siteBudget;
       if (mergedHits.length > 0 || blockedUntilMs > nowMs || keepObserved) {
         outPolicies[policyKey] = {
           blockedUntilMs,
@@ -353,6 +387,7 @@ export function syncPolicyStateToDisk(statePath: string, nowMs: number): void {
           tiers: keepTiers.map((t) => ({ ...t })),
           hasObservedHeaders: keepObserved,
           updatedAtMs,
+          ...(siteBudget ? { siteBudget } : {}),
         };
       }
     }

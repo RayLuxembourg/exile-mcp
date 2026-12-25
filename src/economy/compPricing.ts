@@ -281,7 +281,8 @@ function getCompLevelCacheTtlMs(): number {
 /** Relaxation levels searched concurrently after level 0 misses (default 2; capped at 3; env-overridable, 1 = serial). */
 function getCompLevelConcurrency(): number {
   const raw = process.env.EXILE_MCP_COMP_LEVEL_CONCURRENCY?.trim();
-  const n = raw ? Number(raw) : 2;
+  // One at a time: a parallel level is often wasted, and searches are what the trade site limits.
+  const n = raw ? Number(raw) : 1;
   if (!Number.isFinite(n) || n < 1) return 1;
   return Math.min(3, Math.floor(n));
 }

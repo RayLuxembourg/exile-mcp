@@ -27,7 +27,7 @@ import {
   Trade2UnresolvedStatsError,
   clampTrade2MaxWaitMs,
 } from "./search.js";
-import { getPolicyRateStateSnapshot, POLICY_TRADE_EXCHANGE, POLICY_TRADE_FETCH, POLICY_TRADE_SEARCH } from "./rateLimiter.js";
+import { estimateWaitMs, getPolicyRateStateSnapshot, learnSiteBudget, recordPolicyHit, POLICY_TRADE_EXCHANGE, POLICY_TRADE_FETCH, POLICY_TRADE_SEARCH } from "./rateLimiter.js";
 import { buildTrade2SearchUrl, clearTrade2AllocateStatsRegistry, resolveTrade2Sort, resolveTrade2StatId } from "./url.js";
 
 afterEach(() => {
@@ -368,6 +368,17 @@ describe("trade/search live Trade2 search execution", () => {
     // No x-rate-limit header means the whole site blocks this IP: every endpoint waits.
     const blockedUntil = [POLICY_TRADE_SEARCH, POLICY_TRADE_FETCH, POLICY_TRADE_EXCHANGE].map((p) => getPolicyRateStateSnapshot(p)?.blockedUntilMs ?? 0);
     expect(Math.min(...blockedUntil)).toBeGreaterThan(Date.now() + 100_000);
+  });
+
+  it("learns how many searches lead to a site-wide block and waits before reaching it again", () => {
+    const t0 = 1_900_000_000_000;
+    for (let i = 0; i < 15; i++) recordPolicyHit(POLICY_TRADE_SEARCH, t0 + i * 20_000, null);
+    const blockedAt = t0 + 300_000;
+    learnSiteBudget(blockedAt, null);
+    expect(getPolicyRateStateSnapshot(POLICY_TRADE_SEARCH)?.siteBudget?.max).toBe(13);
+    // 13 searches are left in the window until the third one ages out.
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, blockedAt).waitMs).toBe(t0 + 2 * 20_000 + 600_000 - blockedAt);
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, t0 + 14 * 20_000 + 600_001).waitMs).toBe(0);
   });
 
   it("retries transient HTTP 502/504 gateway failures and still surfaces a persistent 502", async () => {

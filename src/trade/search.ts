@@ -50,6 +50,7 @@ import {
   parseRateLimitHeaders,
   parseRetryAfterMs,
   POLICY_TRADE_EXCHANGE,
+  learnSiteBudget,
   POLICY_TRADE_FETCH,
   POLICY_TRADE_SEARCH,
   pruneHitRecords,
@@ -876,6 +877,7 @@ export async function fetchTrade2WithRateLimit(
         for (const other of [POLICY_TRADE_SEARCH, POLICY_TRADE_FETCH, POLICY_TRADE_EXCHANGE]) {
           if (other !== effectivePolicy) updateRateState(other, res.headers, afterNow, opts.maxWaitMs, res.status, statePath);
         }
+        learnSiteBudget(afterNow, statePath);
       }
 
       const updatedState = getPolicyRateStateSnapshot(effectivePolicy);
