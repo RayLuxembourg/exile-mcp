@@ -18,9 +18,43 @@ export function quantile(sorted: number[], q: number): number {
 
 export const LOWER_IS_BETTER_RE = /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i;
 
+/** A number from the top of an item, such as "Cold Damage: 91-152" or "Evasion Rating: 812". Written in lower case. */
+const HEADER_NUMBER_RE = /^([a-z][a-z' ]*): (\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)%?$/;
+/** Header lines that do not say how good the item is. */
+const HEADER_SKIP_RE = /^(?:Quality|Requires|Item Level|Sockets|Rune Sockets|Stack Size|Limited to|Radius|Currently has|Consumes)\b/i;
+const DAMAGE_NUMBER_RE = /^(?:physical|fire|cold|lightning|elemental|chaos) damage$/;
+const DEFENCE_NUMBER_RE = /^(?:armour|evasion rating|energy shield|(?:runic )?ward)$/;
+const CRIT_MOD_RE = /^\+?[\d.]+% (?:to|increased) critical hit chance$/;
+
+/** One line per number in an item's header, whatever the item type; damage of several elements is split up. */
+export function headerNumbers(headerLines: readonly string[]): string[] {
+  return headerLines.flatMap((raw) => {
+    const line = raw.trim();
+    if (!/\d/.test(line) || HEADER_SKIP_RE.test(line)) return [];
+    const elements = [...line.replace(/^[^:]*:/, "").matchAll(/([\d.]+-[\d.]+)\s*\((fire|cold|lightning)\)/gi)];
+    if (elements.length > 0) return elements.map((m) => `${m[2]![0]!.toUpperCase()}${m[2]!.slice(1).toLowerCase()} Damage: ${m[1]}`);
+    // Several ranges without their elements cannot be told apart.
+    if (/Damage:.*\d,\s|Damage:.*\),/i.test(line)) return [];
+    return [line.replace(/\s*\([^)]*\)/g, "").replace(/(\d),(?=\d{3})/g, "$1")];
+  });
+}
+
+/** The header lines of a copied item: the block right below its name. */
+export function copiedHeaderNumbers(itemText: string): string[] {
+  return headerNumbers((itemText.split(/^-{4,}\s*$/m)[1] ?? "").split(/\r?\n/));
+}
+
+export const isDamageNumber = (line: string) => HEADER_NUMBER_RE.test(normalizeModKey(line)) && DAMAGE_NUMBER_RE.test(parseRoll(line).template);
+export const isDefenceNumber = (line: string) => HEADER_NUMBER_RE.test(normalizeModKey(line)) && DEFENCE_NUMBER_RE.test(parseRoll(line).template);
+
 /** Splits a modifier line into its wording and its (average) number. */
 export function parseRoll(line: string): { template: string; value: number } {
   const key = normalizeModKey(line);
+  const number = key.match(HEADER_NUMBER_RE);
+  if (number) {
+    const [low, high] = number[2]!.split("-").map(Number);
+    return { template: number[1]!, value: high == null ? low! : (low! + high) / 2 };
+  }
   const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
   return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
 }
@@ -49,6 +83,9 @@ export interface ComparedRoll {
   mine: number;
   theirs: number | null;
   state: RollState;
+  /** The numbers as printed, when one number alone would hide a range such as "91-152". */
+  mineText?: string;
+  theirsText?: string;
 }
 
 export interface ComparedListing {
@@ -93,19 +130,49 @@ const divText = (n: number) => `${n >= 10 ? Math.round(n) : Math.round(n * 100) 
 
 type Copy = { mods: readonly string[]; div: number; indexed?: string | null; url?: string | null };
 
+/** A damage or defence number is a main one from this share of the item's total; below the lower share it is ignored. */
+const MAIN_NUMBER_SHARE = 0.5;
+const MIN_NUMBER_SHARE = 0.25;
+
+/** Share of the item's whole damage (or defence) that each of its header numbers makes up. */
+function numberShares(lines: readonly string[]): Map<string, number> {
+  const numbers = lines.filter((l) => HEADER_NUMBER_RE.test(normalizeModKey(l))).map(parseRoll);
+  const shares = new Map<string, number>();
+  for (const group of [DAMAGE_NUMBER_RE, DEFENCE_NUMBER_RE]) {
+    const members = numbers.filter((n) => group.test(n.template));
+    const sum = members.reduce((a, n) => a + n.value, 0);
+    for (const n of members) shares.set(n.template, n.value / sum);
+  }
+  return shares;
+}
+
+const rangeText = (line: string | undefined) => line?.match(/\d+(?:\.\d+)?(?:-| to )\d+(?:\.\d+)?/)?.[0];
+
 function measure(lines: readonly string[], copies: readonly Copy[], sumResistances: boolean): ComparedListing[] {
   const isRes = (l: string) => sumResistances && ELEMENTAL_RES_RE.test(normalizeModKey(l));
   const mine = comparableLines(lines);
-  const own = mine.filter((l) => !isRes(l));
+  const shares = numberShares(mine);
+  const theirRolls = copies.map((c) => new Map([...new Set(c.mods)].map((l) => [parseRoll(l).template, { value: parseRoll(l).value, line: l }] as const)));
+  const showsCrit = mine.some((l) => parseRoll(l).template === "critical hit chance");
+  const own = mine.filter((l) => {
+    if (isRes(l)) return false;
+    // The total critical hit chance already contains the modifier.
+    if (showsCrit && CRIT_MOD_RE.test(normalizeModKey(l))) return false;
+    if (!HEADER_NUMBER_RE.test(normalizeModKey(l))) return true;
+    const { template, value } = parseRoll(l);
+    if ((shares.get(template) ?? 1) < MIN_NUMBER_SHARE) return false;
+    // A number that is the same everywhere belongs to the base and says nothing.
+    return theirRolls.some((t) => t.get(template)?.value !== value);
+  });
   const ownRes = summarizeResistances(mine.filter(isRes)).elemental;
   const total = own.length + (ownRes > 0 ? 1 : 0);
   if (total === 0) return [];
   const templates = new Set(lines.map((l) => parseRoll(l).template));
   return copies
-    .filter((c) => c.mods.length > 0)
-    .map((copy) => {
+    .map((copy, i) => ({ copy, theirs: theirRolls[i]! }))
+    .filter(({ copy }) => copy.mods.length > 0)
+    .map(({ copy, theirs }) => {
       const theirLines = [...new Set(copy.mods)];
-      const theirs = new Map(theirLines.map(parseRoll).map((r) => [r.template, r.value]));
       const roll = (mod: string, value: number, other: number | null): ComparedRoll => ({
         mod,
         mine: value,
@@ -114,7 +181,13 @@ function measure(lines: readonly string[], copies: readonly Copy[], sumResistanc
       });
       const rolls = own.map((l) => {
         const r = parseRoll(l);
-        return roll(l, r.value, theirs.get(r.template) ?? null);
+        const other = theirs.get(r.template);
+        const [mineText, theirsText] = [rangeText(l), rangeText(other?.line)];
+        return { ...roll(l, r.value, other?.value ?? null), ...(mineText ? { mineText } : {}), ...(theirsText ? { theirsText } : {}) };
+      });
+      const mainFarOff = own.some((l) => {
+        const { template, value } = parseRoll(l);
+        return (shares.get(template) ?? 0) >= MAIN_NUMBER_SHARE && (theirs.get(template)?.value ?? 0) < value * NEAR_COPY_SHARE;
       });
       if (ownRes > 0) rolls.push(roll(`${ownRes}% total elemental resistance`, ownRes, summarizeResistances(theirLines).elemental || null));
       const share = rolls.reduce((sum, r) => sum + Math.min(1, (r.theirs ?? 0) / r.mine), 0) / total;
@@ -123,7 +196,7 @@ function measure(lines: readonly string[], copies: readonly Copy[], sumResistanc
         matched: rolls.filter(isMatched).length,
         total,
         similarity: Math.round(share * 1000) / 1000,
-        kind: rolls.every((r) => r.state === "better" || r.state === "same") ? "as_good" as const : share >= NEAR_COPY_SHARE ? "close" as const : "different" as const,
+        kind: rolls.every((r) => r.state === "better" || r.state === "same") ? "as_good" as const : share >= NEAR_COPY_SHARE && !mainFarOff ? "close" as const : "different" as const,
         rolls,
         extras: theirLines.filter((l) => !templates.has(parseRoll(l).template) && !(ownRes > 0 && isRes(l))),
         indexed: copy.indexed ?? null,
@@ -168,13 +241,13 @@ export function compareListings(
   if (asGood.length > 0) {
     const best = asGood[0]!;
     const rivals = asGood.slice(1).map((l) => l.div);
-    const typical = rivals.length >= MIN_BARGAIN_RIVALS ? quantile(rivals, 0.5) : null;
+    const cheapRival = rivals.length >= MIN_BARGAIN_RIVALS ? quantile(rivals, 0.25) : null;
     const result = { listings: shown, closest: shown.indexOf(best), cheap: null };
-    if (typical != null && best.div <= typical * BARGAIN_SHARE) {
+    if (cheapRival != null && best.div <= cheapRival * BARGAIN_SHARE) {
       return {
         ...result,
         verdict: "bargain",
-        summary: `The ${divText(best.div)} one matches or beats every roll, and others like it ask about ${divText(typical)}. Message the seller first: some cheap asks are never honoured.`,
+        summary: `The ${divText(best.div)} one matches or beats every roll, and others like it start around ${divText(cheapRival)}. Message the seller first: some cheap asks are never honoured.`,
       };
     }
     return { ...result, verdict: "no_bargain", summary: `The cheapest one at least as good asks ${divText(best.div)}, in line with the others.` };
@@ -201,6 +274,6 @@ export function isMatched(roll: ComparedRoll): boolean {
 }
 
 function lackText(roll: ComparedRoll): string {
-  const stat = roll.mod.replace(/^(?:Adds )?[+-]?[\d.]+%?\s*(?:to [\d.]+ )?(?:to |increased |total )?/i, "");
-  return roll.theirs == null ? `no ${stat}` : `only ${Math.round(roll.theirs * 100) / 100}${/\d%/.test(roll.mod) ? "%" : ""} ${stat}`;
+  const stat = roll.mod.replace(/: [\d.%-]+$/, "").replace(/^(?:Adds )?[+-]?[\d.]+%?\s*(?:to [\d.]+ )?(?:to |increased |total )?/i, "");
+  return roll.theirs == null ? `no ${stat}` : `only ${roll.theirsText ?? Math.round(roll.theirs * 100) / 100}${/\d%/.test(roll.mod) ? "%" : ""} ${stat}`;
 }

@@ -1,3 +1,4 @@
+import { headerNumbers } from "../economy/compareListings.js";
 import { DEFAULT_EX_PER_DIV } from "../economy/divineRate.js";
 import {
   lruGet,
@@ -378,6 +379,8 @@ export interface Trade2SearchItem {
   pdps: number | null;
   edps: number | null;
   aps?: number | null;
+  /** Every number shown at the top of the item, such as "Cold Damage: 91-152". */
+  headerNumbers?: string[];
   cold_dps?: number;
   lightning_dps?: number;
   fire_dps?: number;
@@ -1270,6 +1273,26 @@ function finiteOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+const ELEMENT_BY_VALUE_TYPE: Record<number, string> = { 4: "fire", 5: "cold", 6: "lightning" };
+
+/** Writes a listing's properties the way the game copies them, so both sides can be read alike. */
+function readHeaderNumbers(properties: unknown): string[] {
+  if (!Array.isArray(properties)) return [];
+  return headerNumbers(
+    (properties as RawPropOrReq[]).flatMap((p) => {
+      if (typeof p?.name !== "string" || !Array.isArray(p.values) || p.values.length === 0) return [];
+      const name = cleanTrade2Markup(p.name).replace(/:$/, "");
+      const values = p.values.map((v) => (Array.isArray(v) ? v : [v]));
+      if (/\{\d\}/.test(name)) return [name.replace(/\{(\d)\}/g, (_, n: string) => String(values[Number(n)]?.[0] ?? ""))];
+      const texts = values.map(([text, type]) => {
+        const element = /Damage$/.test(name) ? ELEMENT_BY_VALUE_TYPE[Number(type)] : undefined;
+        return `${String(text)}${element ? ` (${element})` : ""}`;
+      });
+      return [`${name}: ${texts.join(", ")}`];
+    }),
+  );
+}
+
 function pushUnique(target: string[], value: string): void {
   if (!target.includes(value)) target.push(value);
 }
@@ -1426,6 +1449,7 @@ export function normalizeTrade2Item(rawEntry: unknown): Trade2SearchItem | null 
   const desecrated = item.desecrated === true || desecratedMods.length > 0;
   const mirrored = item.mirrored === true;
 
+  const numbers = readHeaderNumbers(item.properties);
   const pdps = finiteOrNull(extended.pdps);
   const dps = finiteOrNull(extended.dps);
   const edps = finiteOrNull(extended.edps);
@@ -1505,6 +1529,7 @@ export function normalizeTrade2Item(rawEntry: unknown): Trade2SearchItem | null 
     pdps,
     edps,
     ...(aps !== null ? { aps } : {}),
+    ...(numbers.length > 0 ? { headerNumbers: numbers } : {}),
     ...eleDpsBreakdown,
     ...(q20Pdps !== undefined ? { q20_pdps: q20Pdps } : {}),
     ...(q20Dps !== undefined ? { q20_dps: q20Dps } : {}),

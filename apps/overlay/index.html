@@ -93,12 +93,12 @@
     .plot .mine { stroke: var(--copper); stroke-width: 4; stroke-linecap: round; }
     .plot text.mine-text { fill: var(--copper); }
     .plot .hit { fill: transparent; }
-    .plot .mark { fill: var(--verdigris); stroke: var(--ground); stroke-width: 2; }
-    .plot .as_good .mark { fill: var(--good); }
+    .plot .spot { fill: var(--verdigris); stroke: var(--ground); stroke-width: 2; }
+    .plot .as_good .spot { fill: var(--good); }
     .plot .count { font-weight: 600; fill: var(--ground); pointer-events: none; }
     .plot g[role="button"] { cursor: pointer; outline: none; }
-    .plot g[role="button"]:hover .mark, .plot g[role="button"]:focus-visible .mark { stroke: var(--bone); }
-    .plot g[aria-pressed="true"] .mark { fill: var(--bone); stroke: var(--bone); }
+    .plot g[role="button"]:hover .spot, .plot g[role="button"]:focus-visible .spot { stroke: var(--bone); }
+    .plot g[aria-pressed="true"] .spot { fill: var(--bone); stroke: var(--bone); }
     .plot g[aria-pressed="true"] .name { fill: var(--bone); font-weight: 600; }
 
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
@@ -119,8 +119,16 @@
     .offers .open .arrow { transform: rotate(90deg); }
     .offers .btn.lit { border-color: var(--copper); }
     .offers .detail { padding: 0 0 12px 20px; }
-    .headrow { display: flex; align-items: center; gap: 8px; }
-    .headrow h2 { margin: 0; }
+    .match { margin-top: 12px; }
+    .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .chips .chip { min-height: 28px; padding: 2px 10px; border: 1px solid var(--good); border-radius: 14px; background: transparent; }
+    .chips .chip:hover { background: var(--raised); }
+    .chips .chip[aria-pressed="false"] { border-color: var(--line); color: var(--muted); text-decoration: line-through; }
+    .chips .chip.mods { border-color: var(--line); }
+    .match ul { list-style: none; margin: 8px 0 0; padding: 0; }
+    .match li label { display: flex; align-items: center; gap: 9px; min-height: 30px; cursor: pointer; }
+    .match li input { accent-color: var(--good); width: 15px; height: 15px; flex: none; }
+    .match li input:not(:checked) + span { color: var(--muted); text-decoration: line-through; }
 
     details.block > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
     .lines { list-style: none; margin: 6px 0 0; padding: 0; }
@@ -285,6 +293,9 @@
       let data = null;
       let mode = "price";
       let picked = 0;
+      /** What the player switched off for this item, before searching again. */
+      let ignored = { traits: new Set(), lines: new Set() };
+      let matchOpen = false;
       let recipe = null; // { raw, loading, error, result, option }
       let tracker = null;
       let wealth = "";
@@ -462,7 +473,7 @@
           const r = n > 1 ? 10 : 7;
           const say = `${range}: ${n > 1 ? `${n} listings, ` : ""}${l.matched} of ${l.total} modifiers`;
           return `<g role="button" tabindex="0" class="${l.kind}" data-pick="${next}" aria-pressed="${on}" aria-label="${esc(say)}"><title>${esc(say)}</title>
-            <circle class="hit" cx="${g.x}" cy="${g.y}" r="15"/>${l.kind === "as_good" ? `<rect class="mark" x="${g.x - r + 1}" y="${g.y - r + 1}" width="${2 * r - 2}" height="${2 * r - 2}" transform="rotate(45 ${g.x} ${g.y})"/>` : `<circle class="mark" cx="${g.x}" cy="${g.y}" r="${r}"/>`}
+            <circle class="hit" cx="${g.x}" cy="${g.y}" r="15"/>${l.kind === "as_good" ? `<rect class="spot" x="${g.x - r + 1}" y="${g.y - r + 1}" width="${2 * r - 2}" height="${2 * r - 2}" transform="rotate(45 ${g.x} ${g.y})"/>` : `<circle class="spot" cx="${g.x}" cy="${g.y}" r="${r}"/>`}
             ${n > 1 ? `<text class="count" x="${g.x}" y="${g.y + 4}" text-anchor="middle">${n}</text>` : ""}${room ? `<text class="name" x="${lx}" y="${g.y - 18}" text-anchor="middle">${esc(range)}</text>` : ""}</g>`;
         }).reverse();
         let last = -99;
@@ -484,6 +495,8 @@
 
       /** Splits "38% increased Critical Damage Bonus" into a name and a unit for the table. */
       function statName(mod) {
+        const number = mod.match(/^([A-Za-z' ]+): [\d.%-]+$/);
+        if (number) return number[1];
         const cut = mod.replace(/^(?:Adds |Gain |Leech(?:es)? )?[+-]?[\d.]+%?(?: to [\d.]+)?\s+(?:to |increased |total |of )?/i, "");
         const name = cut === mod ? mod.replace(/\d+(?:\.\d+)?/g, "X") : cut;
         return name.charAt(0).toUpperCase() + name.slice(1);
@@ -505,7 +518,7 @@
       function compareTable(cmp, l) {
         const rows = l.rolls.map((r) => {
           const [icon, word] = STATE[r.state];
-          return `<tr><td>${esc(statName(r.mod))}</td><td class="own">${esc(rollText(r.mod, r.mine))}</td><td class="${r.state}" title="${word}">${r.theirs == null ? "none" : `${icon ? `<span aria-label="${word}">${icon}</span> ` : ""}${esc(rollText(r.mod, r.theirs))}`}</td></tr>`;
+          return `<tr><td>${esc(statName(r.mod))}</td><td class="own">${esc(r.mineText ?? rollText(r.mod, r.mine))}</td><td class="${r.state}" title="${word}">${r.theirs == null ? "none" : `${icon ? `<span aria-label="${word}">${icon}</span> ` : ""}${esc(r.theirsText ?? rollText(r.mod, r.theirs))}`}</td></tr>`;
         });
         const days = l.indexed ? Math.floor((Date.now() - Date.parse(l.indexed)) / 86400000) : null;
         return `<table><thead><tr><th></th><th>Yours</th><th>${esc(money(l.div))}</th></tr></thead><tbody>${rows.join("")}</tbody></table>
@@ -577,6 +590,34 @@
         return out.join("");
       }
 
+      const ignoreBody = () => ({ traits: [...ignored.traits], lines: [...ignored.lines] });
+      const ignoreKey = (o) => JSON.stringify([[...(o?.traits ?? [])].sort(), [...(o?.lines ?? [])].sort()]);
+
+      /** Switches for what a listing has to share with the item. */
+      function matchBox() {
+        const m = data.match;
+        if (!data.liveComps || !m?.lines.length) return "";
+        const off = ignored.lines.size;
+        const changed = ignoreKey(ignored) !== ignoreKey(m.ignored);
+        return `<section class="match" aria-label="What similar listings must match"><div class="chips"><span class="quiet">Must match</span>
+          ${m.traits.map((t) => `<button type="button" class="chip" data-trait="${t.id}" aria-pressed="${!ignored.traits.has(t.id)}">${esc(t.label)}</button>`).join("")}
+          <button type="button" class="chip mods" data-mods aria-expanded="${matchOpen}">${off ? `${m.lines.length - off} of ${m.lines.length}` : "All"} modifiers</button>
+          ${changed ? `<button type="button" class="btn main slim" data-research>Search again</button>` : ""}</div>
+          ${matchOpen ? `<ul>${m.lines.map((l, i) => `<li><label><input type="checkbox" data-line="${i}" ${ignored.lines.has(l) ? "" : "checked"}><span>${esc(l)}</span></label></li>`).join("")}</ul>` : ""}</section>`;
+      }
+
+      function toggleMatch(el) {
+        const flip = (set, v) => { if (!set.delete(v)) set.add(v); };
+        let back;
+        if (el.dataset.trait) { flip(ignored.traits, el.dataset.trait); back = `[data-trait="${el.dataset.trait}"]`; }
+        else if (el.dataset.line) { flip(ignored.lines, data.match.lines[Number(el.dataset.line)]); back = `[data-line="${el.dataset.line}"]`; }
+        else { matchOpen = !matchOpen; back = "[data-mods]"; }
+        const top = scroll.scrollTop;
+        priceView();
+        scroll.scrollTop = top;
+        view.querySelector(back)?.focus({ preventScroll: true });
+      }
+
       function priceView() {
         const p = describePrice(data.liveComps, data.price || {});
         const cmp = data.liveComps?.comparison;
@@ -589,6 +630,7 @@
             ${p.warn ? `<p class="under warn">${esc(p.warn)}</p>` : ""}
             ${p.turnOn ? `<div class="btnrow"><button id="turnOnLive" class="btn slim" type="button">Turn on live prices</button></div>` : ""}
           </section>
+          ${matchBox()}
           ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}${cmp.verdict === "bargain" ? `<div class="btnrow">${link(cmp.listings[cmp.closest].url, `Open the ${money(cmp.listings[cmp.closest].div)} listing`, "btn main slim")}</div>` : ""}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${listingRows(cmp)}` : ""}
           ${modifierList(!cmp)}
           ${extraBlocks()}
@@ -770,8 +812,9 @@
         setBusy(false);
         if (!next?.item) return;
         if (!gfnMode) openSettings(false);
-        if (next.item.raw !== data?.item?.raw) mode = "price";
+        if (next.item.raw !== data?.item?.raw) { mode = "price"; matchOpen = false; }
         data = next;
+        ignored = { traits: new Set(next.match?.ignored.traits), lines: new Set(next.match?.ignored.lines) };
         picked = next.liveComps?.comparison?.closest || 0;
         render();
       }
@@ -790,16 +833,16 @@
           left -= 1;
           if (left > 0) return tick();
           clearInterval(retryTimer);
-          inspectRawText(raw, true);
+          inspectRawText(raw, true, ignoreBody());
         }, 1000);
       }
 
-      async function inspectRawText(rawText, live = liveCompsCheck.checked) {
+      async function inspectRawText(rawText, live = liveCompsCheck.checked, ignore = undefined) {
         if (!rawText?.trim()) return;
         setBusy(true);
         try {
           const targets = targetsInput.value.split(",").map((s) => s.trim()).filter(Boolean);
-          renderInspection(await post("/api/inspect", { rawText, targets, liveComps: Boolean(live), broadcast: false, source: "manual" }));
+          renderInspection(await post("/api/inspect", { rawText, targets, liveComps: Boolean(live), ignore, broadcast: false, source: "manual" }));
           if (!gfnMode) openSettings(false);
         } catch (err) {
           setBusy(false);
@@ -892,9 +935,11 @@
       if (desktop()) onDesktop();
 
       view.addEventListener("click", (ev) => {
-        const el = ev.target.closest("[data-pick],[data-row],[data-option]");
+        const el = ev.target.closest("[data-pick],[data-row],[data-option],[data-trait],[data-line],[data-mods],[data-research]");
         if (!el) return;
-        if (el.dataset.pick) {
+        if ("research" in el.dataset) inspectRawText(data.item.raw, true, ignoreBody());
+        else if (el.dataset.trait || el.dataset.line || "mods" in el.dataset) toggleMatch(el);
+        else if (el.dataset.pick) {
           pick(Number(el.dataset.pick), true);
           view.querySelector(".offers .open")?.scrollIntoView({ block: "nearest" });
         } else if (el.dataset.row) {

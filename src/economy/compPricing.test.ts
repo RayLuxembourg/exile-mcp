@@ -7,7 +7,7 @@ import { createExileMcpMcpHandler } from "../mcp/server.js";
 import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRealQuestionEval } from "../eval/real.js";
 import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
-import { bracketByNearestCopies, compareListings } from "./compareListings.js";
+import { bracketByNearestCopies, compareListings, copiedHeaderNumbers } from "./compareListings.js";
 import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
@@ -785,6 +785,17 @@ describe("live-item comp pricing regressions", () => {
     expect(bodies[0].query.filters.equipment_filters.filters.pdps.min).toBe(Math.floor(450 * 0.9));
     expect(bodies[0].query.filters.type_filters.filters.quality.min).toBe(24);
     expect(bodies[0].query.filters.equipment_filters.filters.rune_sockets.min).toBe(3);
+
+    const loose: any[] = [];
+    await priceItemWithComps({
+      item_text: BOW,
+      liveComps: true,
+      trade: trade(makeMockTradeFetch(loose)),
+      ignore: { traits: ["sockets", "corruption", "quality", "ilvl"], lines: ["Physical Damage: 200-400", "20% increased Attack Speed"] },
+    });
+    expect(bodies[0].query.filters.misc_filters.filters.corrupted).toBeDefined();
+    expect(loose[0].query.type).toBe("Warmonger Bow");
+    expect(JSON.stringify(loose[0])).not.toMatch(/rune_sockets|corrupted|"quality"|"ilvl"|dps"/);
     expect(bodies[0].query.filters.misc_filters.filters.gem_sockets).toBeUndefined();
     expect(bodies[0].query.filters.misc_filters.filters.corrupted.option).toBe("false");
   });
@@ -2107,6 +2118,50 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       );
       expect(out.listings[0]).toMatchObject({ div: 25, matched: 3, total: 4, extras: ["+150 to maximum Mana"] });
       expect(out.listings[0]!.rolls.map((r) => r.state)).toEqual(["missing", "lower", "same", "better"]);
+    });
+
+    it("does not call a sword as good when its damage is of another type or lower", () => {
+      const crit = "+7.29% to Critical Hit Chance";
+      const own = ["Cold Damage: 91-152", "Critical Hit Chance: 14.79%", "Attacks per Second: 1.25", crit];
+      const out = compareListings(
+        own,
+        [
+          copy(10, "Physical Damage: 66-110", "Critical Hit Chance: 14.9%", "Attacks per Second: 1.25", "+7.46% to Critical Hit Chance"),
+          copy(40, "Cold Damage: 91-152", "Critical Hit Chance: 14.99%", "Attacks per Second: 1.25", "+7.4% to Critical Hit Chance"),
+          copy(50, "Cold Damage: 103-171", "Critical Hit Chance: 14.92%", "Attacks per Second: 1.25", "+7.42% to Critical Hit Chance"),
+        ],
+        false,
+      )!;
+      expect(out.listings.map((l) => [l.div, l.kind])).toEqual([[10, "different"], [40, "as_good"], [50, "as_good"]]);
+      expect(out.verdict).toBe("no_bargain");
+      // Attack speed is the same everywhere and the total contains the critical modifier.
+      expect(out.listings[2]!.rolls.map((r) => [r.mod, r.mineText, r.theirsText])).toEqual([
+        ["Cold Damage: 91-152", "91-152", "103-171"],
+        ["Critical Hit Chance: 14.79%", undefined, undefined],
+      ]);
+      expect(out.listings[0]!.extras).toEqual(["Physical Damage: 66-110"]);
+    });
+
+    it.each([
+      ["armour", ["Energy Shield: 612", "+90 to maximum Life"], ["Energy Shield: 380", "+95 to maximum Life"], "different"],
+      ["a sceptre", ["Spirit: 182", "+90 to maximum Mana"], ["Spirit: 100", "+95 to maximum Mana"], "close"],
+      ["a flask", ["Recovers 920 Life over 3 Seconds", "50% increased Amount Recovered"], ["Recovers 700 Life over 3 Seconds", "55% increased Amount Recovered"], "close"],
+      ["a ring", ["Adds 9 to 15 Fire damage to Attacks", "+90 to maximum Life"], ["Adds 5 to 9 Fire damage to Attacks", "+95 to maximum Life"], "close"],
+    ])("counts the header numbers and implicits of %s", (_, own, theirs, kind) => {
+      expect(compareListings(own, [copy(10, ...theirs)], true)!.listings[0]!).toMatchObject({ kind, rolls: [{ state: "lower" }, { state: "better" }] });
+    });
+
+    it("reads the header numbers of any copied item", () => {
+      const header = (...l: string[]) => copiedHeaderNumbers(["Item Class: X", "Rarity: Unique", "Name", "--------", ...l, "--------", "Item Level: 80"].join("\r\n"));
+      expect(header("Quality: +20% (augmented)", "Physical Damage: 66-110", "Elemental Damage: 18-30 (cold), 1-45 (lightning)", "Critical Hit Chance: 12.29% (augmented)")).toEqual([
+        "Physical Damage: 66-110",
+        "Cold Damage: 18-30",
+        "Lightning Damage: 1-45",
+        "Critical Hit Chance: 12.29%",
+      ]);
+      expect(header("Block chance: 25%", "Armour: 1,204 (augmented)", "Energy Shield: 88")).toEqual(["Block chance: 25%", "Armour: 1204", "Energy Shield: 88"]);
+      expect(header("Recovers 920 Life over 3 Seconds", "Consumes 10 of 75 Charges on use", "Currently has 75 Charges")).toEqual(["Recovers 920 Life over 3 Seconds"]);
+      expect(header("Requires: Level 60")).toEqual([]);
     });
 
     it("does not call a modifier extra when the item has it too, even without a number", () => {

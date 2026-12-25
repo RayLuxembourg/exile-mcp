@@ -17,6 +17,9 @@ import { lookupBase } from "../trade/defence.js";
 import {
   bracketByNearestCopies,
   compareListings,
+  copiedHeaderNumbers,
+  isDamageNumber,
+  isDefenceNumber,
   isMatched,
   LOWER_IS_BETTER_RE,
   normalizeModKey,
@@ -175,6 +178,44 @@ export type CompPriceResult = Omit<
   };
 };
 
+/** What the player can stop a listing from having to match, apart from single modifiers. */
+export const ITEM_TRAITS = ["sockets", "corruption", "quality", "ilvl"] as const;
+export type ItemTrait = (typeof ITEM_TRAITS)[number];
+
+export interface CompIgnore {
+  traits?: readonly ItemTrait[];
+  /** Lines as `matchableLines` returns them. */
+  lines?: readonly string[];
+}
+
+const TRAIT_PARAMS: Record<ItemTrait, readonly (keyof Trade2LiveSearchParams)[]> = {
+  sockets: ["min_rune_sockets", "min_sockets"],
+  corruption: ["corrupted"],
+  quality: ["min_quality"],
+  ilvl: ["min_ilvl"],
+};
+
+/** The numbers and modifiers of an item that its price is compared by. */
+export function matchableLines(item: ParsedPoe2Item): string[] {
+  const mods = [...item.implicits, ...(item.enchants ?? []), ...item.explicits, ...item.desecrated, ...(item.fracturedMods ?? [])];
+  // Bare base defences add no value on a rare, so they only count when a modifier raises them.
+  const countsDefence = item.rarity === "unique" || mods.some((l) => DEFENCE_ROLL_RE.test(l));
+  return [...new Set([...copiedHeaderNumbers(item.raw).filter((l) => countsDefence || !isDefenceNumber(l)), ...mods])];
+}
+
+/** Removes the search filters that belong to what the player ignores. */
+function withoutIgnored(params: Trade2LiveSearchParams, ignore: CompIgnore | undefined, fracturedMods: readonly string[]): Trade2LiveSearchParams {
+  const lines = ignore?.lines ?? [];
+  const drop: (keyof Trade2LiveSearchParams)[] = [
+    ...(ignore?.traits ?? []).flatMap((t) => TRAIT_PARAMS[t]),
+    ...(lines.some(isDamageNumber) ? (["min_dps", "min_pdps", "min_edps"] as const) : []),
+    ...(lines.some(isDefenceNumber) ? (["min_armour", "min_evasion", "min_es"] as const) : []),
+    ...(lines.some((l) => /^Spirit:/i.test(l)) ? (["min_spirit"] as const) : []),
+    ...(lines.some((l) => fracturedMods.includes(l)) ? (["fractured"] as const) : []),
+  ];
+  return drop.length === 0 ? params : (Object.fromEntries(Object.entries(params).filter(([k]) => !drop.includes(k as keyof Trade2LiveSearchParams))) as Trade2LiveSearchParams);
+}
+
 export interface CompPriceInput {
   item_text: string;
   league?: string;
@@ -187,6 +228,8 @@ export interface CompPriceInput {
   liveComps?: boolean;
   /** Default false: return null ranges instead of invented heuristic numbers when live comps are missing or thin. */
   allowHeuristicGuess?: boolean;
+  /** Parts of the item that listings need not match. */
+  ignore?: CompIgnore;
   trade?: Trade2SearchOptions;
   /** Fewest usable comps for a confident answer (default 5); below `minComps` but >= 3 is labelled low confidence. */
   minComps?: number;
@@ -240,7 +283,7 @@ const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 6;
+const COMP_LEVEL_CACHE_VERSION = 7;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -264,6 +307,8 @@ interface CompLevelCacheItem {
   keyRolls: string[];
   /** Every explicit, desecrated and fractured line, so unique variants can be compared copy by copy. */
   explicits?: string[];
+  /** Header numbers, implicits and enchants, which are compared too. */
+  others?: string[];
   indexed: string | null;
   account: string | null;
   directUrl: string | null;
@@ -348,6 +393,7 @@ async function searchCompLevel(
       fractured: Boolean((it.fracturedMods?.length ?? 0) > 0),
       keyRolls,
       explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.craftedMods ?? []), ...(it.fracturedMods ?? [])],
+      others: [...(it.headerNumbers ?? []), ...(it.implicits ?? []), ...(it.enchantMods ?? [])],
       indexed: it.indexed ?? null,
       account: it.account ?? null,
       directUrl: it.direct_url ?? null,
@@ -1186,6 +1232,26 @@ function nearLevels(
   }));
 }
 
+/** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
+function mainNumberFilters(
+  item: { defences?: { armour?: number; evasion?: number; energyShield?: number } },
+  metrics: ParsedItemHeaderMetrics,
+  factor: number,
+): Partial<Trade2LiveSearchParams> {
+  const { armour = 0, evasion = 0, energyShield = 0 } = item.defences ?? {};
+  const main = (value: number | null | undefined, total: number | null | undefined) =>
+    value && total && value >= total * 0.5 ? Math.floor(value * factor) : undefined;
+  const defence = armour + evasion + energyShield;
+  const filters = {
+    min_pdps: main(metrics.pdps, metrics.dps),
+    min_edps: main(metrics.edps, metrics.dps),
+    min_armour: main(armour, defence),
+    min_evasion: main(evasion, defence),
+    min_es: main(energyShield, defence),
+  };
+  return Object.fromEntries(Object.entries(filters).filter(([, v]) => v != null));
+}
+
 function buildUniqueLevelCandidates(
   stats: { pseudo: CompStat[]; mods: CompStat[] },
   item: {
@@ -1195,6 +1261,7 @@ function buildUniqueLevelCandidates(
     corrupted?: boolean;
     sockets?: number;
     quality?: number;
+    defences?: { armour?: number; evasion?: number; energyShield?: number };
   },
   headerMetrics: ParsedItemHeaderMetrics,
   league?: string,
@@ -1253,9 +1320,9 @@ function buildUniqueLevelCandidates(
       ...(minCharmSlots != null ? { min_charm_slots: minCharmSlots } : {}),
     };
     // Copies at least as good in every number come first; looser levels only give a floor.
-    push([...variants(1), ...picked.rolls.map((c) => ({ c, factor: 1 }))], headerFilters);
-    push([...variants(0.9), ...picked.premium.slice(0, 3).map((c) => ({ c, factor: 0.95 }))], headerFilters);
-    push([...variants(0.8), ...picked.premium.slice(0, 2).map((c) => ({ c, factor: 0.9 }))]);
+    push([...variants(1), ...picked.rolls.map((c) => ({ c, factor: 1 }))], { ...headerFilters, ...mainNumberFilters(item, headerMetrics, 1) });
+    push([...variants(0.9), ...picked.premium.slice(0, 3).map((c) => ({ c, factor: 0.95 }))], { ...headerFilters, ...mainNumberFilters(item, headerMetrics, 0.85) });
+    push([...variants(0.8), ...picked.premium.slice(0, 2).map((c) => ({ c, factor: 0.9 }))], mainNumberFilters(item, headerMetrics, 0.75));
     push(variants(null));
   } else if (keyStats.length > 0) {
     const s0 = makeStats(0.9, 3);
@@ -1431,6 +1498,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   const itemTextHash = createHash("sha256").update(input.item_text, "utf8").digest("hex");
   const cacheLeagueKey = (input.league ?? input.trade?.defaultLeague ?? DEFAULT_POE2_LEAGUE).trim().toLowerCase();
   const resultCacheKey = [
+    JSON.stringify(input.ignore ?? null),
     itemTextHash,
     cacheLeagueKey,
     allowHeuristicGuess ? "guess" : "strict",
@@ -1646,6 +1714,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   const desecratedInfo = isUnique ? extractDesecratedUniqueInfo(item) : null;
   const fracturedModKeys = new Set((item.fracturedMods ?? []).map(normalizeModKey).filter(Boolean));
 
+  const ignoredKeys = new Set((input.ignore?.lines ?? []).map(normalizeModKey));
   const lines = [
     ...new Set([
       ...item.explicits,
@@ -1655,7 +1724,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       // Anyone can put another anoint on an uncorrupted amulet, so it never narrows the search.
       ...tagDomainLines(isUnique || item.corrupted ? item.enchants : item.enchants?.filter((e) => !/^Allocates\s/i.test(e)), "enchant"),
     ]),
-  ];
+  ].filter((l) => !ignoredKeys.has(normalizeModKey(l)));
   if (!isUnique && !isTablet && !isWaystone && lines.length === 0 && headerMetrics.dps == null && headerMetrics.spirit == null) {
     return buildNoCompsResult({
       status: "no_live_comps",
@@ -1782,7 +1851,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   // Uniques: read the cheapest copies first, so the ladder searches the mods that separate this copy from them.
   const searched = new Map<string, Promise<CompLevelCacheEntry>>();
-  const searchLevel = (params: Trade2LiveSearchParams): Promise<CompLevelCacheEntry> => {
+  const searchLevel = (wanted: Trade2LiveSearchParams): Promise<CompLevelCacheEntry> => {
+    const params = withoutIgnored(wanted, input.ignore, item.fracturedMods ?? []);
     const key = JSON.stringify(params);
     const pending = searched.get(key) ?? searchCompLevel(params, league, input.trade);
     searched.set(key, pending);
@@ -1798,6 +1868,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
         corrupted: item.corrupted,
         sockets: item.sockets,
         quality: item.quality,
+        defences: item.defences,
       },
       headerMetrics,
       league,
@@ -2078,11 +2149,11 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     for (const it of entry?.items ?? []) {
       const chaos = toChaos(it.price, conv);
       if (chaos == null || !it.explicits) continue;
-      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: it.explicits, div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
+      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.others ?? []), ...it.explicits], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
     }
   }
   if (!isWaystone && !isTablet) {
-    const ownLines = [...new Set([...item.explicits, ...item.desecrated, ...(item.fracturedMods ?? [])])];
+    const ownLines = matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l)));
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);
     comparison = compareListings(ownLines, copies, !isUnique);
@@ -2140,7 +2211,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     const report: CompLevelReport = { level: fcLevel, stats: fc.labels, total: 0, priced: 0, usable: 0 };
     levels.push(report);
     try {
-      const entry = await searchCompLevel(fc.params, league, input.trade);
+      const entry = await searchCompLevel(withoutIgnored(fc.params, input.ignore, item.fracturedMods ?? []), league, input.trade);
       if (entry.tradeUrl && !lastAttemptedUrl) lastAttemptedUrl = entry.tradeUrl;
       const { chaos, keptEntries, summary } = hydrateReport(report, entry);
       if (summary && summary.kept >= 1) {
