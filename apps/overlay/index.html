@@ -687,6 +687,7 @@
             if (live.closestCopies) lines.push(`Closest copies ask ${live.closestCopies.askingDiv.join(" and ")} div.`);
           }
           if (bracket) lines.push({ act: true, text: bracket });
+          if (near?.cheapestBetterDiv != null) lines.push(`Cheapest copy at least as good: ${div(near.cheapestBetterDiv)}.`);
           else if (live.recommendedStartPrice) lines.push({ act: true, text: live.estimatedMaxDiv < 0.05 && !live.priceIsFloor ? "Not worth a trade slot." : live.priceIsFloor ? `Start above ${live.recommendedStartPrice}; yours has more.` : `List it at ${live.recommendedStartPrice}.` });
           lines.push(`${n} similar listing${n === 1 ? "" : "s"}, ${live.confidence} confidence`);
           return {

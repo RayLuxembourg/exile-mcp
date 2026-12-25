@@ -2081,7 +2081,7 @@ describe("unique key stats from real listings (2026-12-25)", () => {
     const near = [{ mods: roll(7.14, 13), div: 6 }, { mods: roll(6.91, 17), div: 7 }, { mods: roll(7.28, 17), div: 10 }];
     const better = [{ mods: roll(7.46, 20), div: 10 }, { mods: roll(7.29, 17), div: 28 }, { mods: roll(7.78, 18), div: 30 }];
     const far = [{ mods: ["+3% to Critical Hit Chance"], div: 1 }];
-    expect(bracketByNearestCopies(roll(7.29, 17), [...near, ...better, ...far])).toEqual({ sellAboveDiv: 7, sellBelowDiv: 28, worseCount: 3, betterCount: 3 });
+    expect(bracketByNearestCopies(["Grants Skill: Level 18 Fangs of Agnar", ...roll(7.29, 17)], [...near, ...better, ...far])).toEqual({ sellAboveDiv: 7, sellBelowDiv: 28, cheapestBetterDiv: 10, worseCount: 3, betterCount: 3 });
     expect(bracketByNearestCopies(roll(7.29, 17), near)).toMatchObject({ sellAboveDiv: 7, sellBelowDiv: null });
     expect(bracketByNearestCopies(roll(7.29, 17), far)).toBeNull();
   });

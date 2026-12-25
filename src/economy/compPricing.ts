@@ -224,7 +224,7 @@ const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 4;
+const COMP_LEVEL_CACHE_VERSION = 5;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -246,7 +246,7 @@ interface CompLevelCacheItem {
   corrupted: boolean;
   fractured: boolean;
   keyRolls: string[];
-  /** Every explicit and desecrated line, so unique variants can be compared copy by copy. */
+  /** Every explicit, desecrated and fractured line, so unique variants can be compared copy by copy. */
   explicits?: string[];
   indexed: string | null;
   account: string | null;
@@ -331,7 +331,7 @@ async function searchCompLevel(
       corrupted: Boolean(it.corrupted),
       fractured: Boolean((it.fracturedMods?.length ?? 0) > 0),
       keyRolls,
-      explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? [])],
+      explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.fracturedMods ?? [])],
       indexed: it.indexed ?? null,
       account: it.account ?? null,
       directUrl: it.direct_url ?? null,
@@ -1154,6 +1154,8 @@ export interface NearestCopies {
   sellAboveDiv: number | null;
   /** Typical ask of copies at least as good in every roll. */
   sellBelowDiv: number | null;
+  /** Lowest ask among copies at least as good: the listing a buyer sees first. */
+  cheapestBetterDiv: number | null;
   worseCount: number;
   betterCount: number;
 }
@@ -1167,7 +1169,8 @@ export function bracketByNearestCopies(
   lines: readonly string[],
   copies: ReadonlyArray<{ mods: readonly string[]; div: number }>,
 ): NearestCopies | null {
-  const mine = lines.map(parseRoll).filter((r) => r.value > 0 && !LOWER_IS_BETTER_RE.test(r.template));
+  // Listings keep the granted skill apart from the modifiers.
+  const mine = lines.filter((l) => !/^Grants Skill:/i.test(l)).map(parseRoll).filter((r) => r.value > 0 && !LOWER_IS_BETTER_RE.test(r.template));
   if (mine.length === 0) return null;
   const better: number[] = [];
   const worse: Array<{ div: number; share: number }> = [];
@@ -1186,7 +1189,7 @@ export function bracketByNearestCopies(
   // Asks can be out of order in a thin market; the better copies are then the ones to trust.
   if (sellAboveDiv != null && sellBelowDiv != null && sellAboveDiv >= sellBelowDiv) sellAboveDiv = null;
   if (sellAboveDiv == null && sellBelowDiv == null) return null;
-  return { sellAboveDiv, sellBelowDiv, worseCount: nearestWorse.length, betterCount: better.length };
+  return { sellAboveDiv, sellBelowDiv, cheapestBetterDiv: better.length > 0 ? Math.min(...better) : null, worseCount: nearestWorse.length, betterCount: better.length };
 }
 
 function buildUniqueLevelCandidates(
