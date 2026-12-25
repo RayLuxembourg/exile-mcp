@@ -603,6 +603,18 @@ export const CATEGORY_ALIASES: Record<string, string> = {
   jewel: "jewel",
   jewels: "jewel",
 
+  charm: "flask.charm",
+  charms: "flask.charm",
+  "life flask": "flask.life",
+  "life flasks": "flask.life",
+  "mana flask": "flask.mana",
+  "mana flasks": "flask.mana",
+  relic: "sanctum.relic",
+  relics: "sanctum.relic",
+  "skill gems": "gem.activegem",
+  "support gems": "gem.supportgem",
+  "fishing rods": "weapon.rod",
+
   // Endgame items (Waystones & Tablets)
   waystone: "map.waystone",
   waystones: "map.waystone",
@@ -611,6 +623,10 @@ export const CATEGORY_ALIASES: Record<string, string> = {
   "precursor tablet": "map.tablet",
   "precursor tablets": "map.tablet",
 };
+
+const TRADE_CATEGORIES = new Set(Object.values(CATEGORY_ALIASES));
+/** The trade site refuses a whole search over one category it does not know. */
+export const isTrade2Category = (category: string | undefined) => TRADE_CATEGORIES.has(resolveTrade2Category(category) ?? "");
 
 /** True for the item classes a character wears or socketed jewels: things sold by item level and modifiers. */
 export function isGearClass(itemClass?: string | null): boolean {

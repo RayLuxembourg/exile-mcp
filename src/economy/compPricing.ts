@@ -208,10 +208,13 @@ const TRAIT_PARAMS: Record<ItemTrait, readonly (keyof Trade2LiveSearchParams)[]>
   ilvl: ["min_ilvl"],
 };
 
+/** Anyone can put another anoint on an uncorrupted rare, so it neither narrows the search nor counts as a difference. */
+const lastingEnchants = (enchants: readonly string[], locked: boolean | undefined) => (locked ? enchants : enchants.filter((e) => !/^Allocates\s/i.test(e)));
+
 /** The numbers and modifiers of an item that its price is compared by. */
 export function matchableLines(item: ParsedPoe2Item): string[] {
   const listed = [...item.explicits, ...item.desecrated];
-  const mods = [...item.implicits, ...(item.enchants ?? []), ...listed, ...(item.fracturedMods ?? []).filter((l) => !listed.includes(l))];
+  const mods = [...item.implicits, ...lastingEnchants(item.enchants ?? [], item.corrupted || item.rarity === "unique"), ...listed, ...(item.fracturedMods ?? []).filter((l) => !listed.includes(l))];
   // Bare base defences add no value on a rare, so they only count when a modifier raises them.
   const countsDefence = item.rarity === "unique" || mods.some((l) => DEFENCE_ROLL_RE.test(l));
   return [...copiedHeaderNumbers(item.raw).filter((l) => countsDefence || !isDefenceNumber(l)), ...mods];
@@ -219,7 +222,7 @@ export function matchableLines(item: ParsedPoe2Item): string[] {
 
 /** The same lines for a listing, in the same order. */
 export function listingLines(it: Trade2SearchItem): string[] {
-  return [...(it.headerNumbers ?? []), ...(it.grantedSkills ?? []), ...(it.implicits ?? []), ...(it.enchantMods ?? []), ...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.craftedMods ?? []), ...(it.fracturedMods ?? [])]
+  return [...(it.headerNumbers ?? []), ...(it.grantedSkills ?? []), ...(it.implicits ?? []), ...lastingEnchants(it.enchantMods ?? [], it.corrupted || it.rarity === "unique"), ...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.craftedMods ?? []), ...(it.fracturedMods ?? [])]
     .flatMap((l) => l.split("\n").map((part) => part.trim()).filter(Boolean));
 }
 
@@ -304,7 +307,7 @@ const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 8;
+const COMP_LEVEL_CACHE_VERSION = 9;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -1324,8 +1327,9 @@ function nearLevels(
     .map((c) => ({ c, weight: weightOf(c.label) }))
     .sort((a, b) => b.weight - a.weight);
   if (own.length < MIN_NEAR_STATS) return [];
-  const core = own.filter((o, i) => i < 3 || o.weight >= own[0]!.weight * CORE_SHARE).slice(0, MAX_NEAR_STATS + 1).map((o) => o.c);
-  const [best, ...rest] = core;
+  const ranked = own.slice(0, MAX_NEAR_STATS + 1).map((o) => o.c);
+  const core = ranked.filter((_, i) => i < 3 || own[i]!.weight >= own[0]!.weight * CORE_SHARE);
+  const best = ranked[0]!;
   const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), ...(c.base != null ? { min: minRoll(c, NEAR_LEVEL_FACTOR) } : {}) });
   const ask = (labels: CompStat[], params: Partial<Trade2LiveSearchParams>): CompLevelCandidate => ({
     tag: "near",
@@ -1341,11 +1345,11 @@ function nearLevels(
       limit: CHEAPEST_N,
     },
   });
-  const all = [...core].sort((a, b) => Number(b.otherSource ?? false) - Number(a.otherSource ?? false));
   const unfinished = own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {};
   // "Any one missing" also finds the ones that miss nothing, so those need no search of their own.
-  const loose = [1, 2].filter((n) => rest.length > n).map((n) => ask([best!], { stats: [toFilter(best!)], any_stats: rest.map(toFilter), min_any_match: rest.length - n, ...unfinished }));
-  return loose.length > 0 ? loose : [ask(core, { stats: all.map(toFilter), ...unfinished })];
+  const missing = (n: number, from: CompStat[]) => ask([best], { stats: [toFilter(best)], any_stats: from.slice(1).map(toFilter), min_any_match: from.length - 1 - n, ...unfinished });
+  // Last resort: give up the cheap modifiers altogether and miss one of those that carry the price.
+  return [missing(1, ranked), ...(ranked.length > MIN_NEAR_STATS ? [missing(2, ranked)] : []), ...(core.length < ranked.length && core.length > 3 ? [missing(1, core)] : [])];
 }
 
 /** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
@@ -1880,8 +1884,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       ...item.desecrated,
       ...(item.fracturedMods ?? []),
       ...tagDomainLines(item.implicits, "implicit"),
-      // Anyone can put another anoint on an uncorrupted amulet, so it never narrows the search.
-      ...tagDomainLines(isUnique || item.corrupted ? item.enchants : item.enchants?.filter((e) => !/^Allocates\s/i.test(e)), "enchant"),
+      ...tagDomainLines(lastingEnchants(item.enchants ?? [], item.corrupted || isUnique), "enchant"),
     ]),
   ].filter((l) => !ignoredKeys.has(normalizeModKey(l)));
   const noLines = !isUnique && !isTablet && !isWaystone && (lines.length === 0 || item.rarity === "normal");
@@ -1965,7 +1968,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     keepFluff: isUnique,
     ...(desecratedInfo ? { desecratedKeys: desecratedInfo.desecratedKeys } : {}),
   });
-  keyMods = [
+  keyMods = noLines ? [] : [
     ...stats.pseudo.map((p): CompKeyMod => ({ label: p.label, included: true })),
     ...stats.mods.map((m): CompKeyMod => ({
       label: m.label,
@@ -2321,7 +2324,9 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
     }
   }
-  if (!isWaystone && !isTablet) {
+  // What sells by its base has nothing to compare modifier by modifier.
+  const plainBase = byBase.length > 0 && (noLines || searchable === 0);
+  if (!isWaystone && !isTablet && !plainBase) {
     const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : [])];
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);

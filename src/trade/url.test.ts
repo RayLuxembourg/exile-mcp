@@ -10,6 +10,7 @@ import {
   clearTrade2AllocateStatsRegistry,
   clearTrade2DynamicStatsRegistry,
   DEFAULT_POE2_LEAGUE,
+  isTrade2Category,
   getTrade2SkillLevelCap,
   registerTrade2AllocateStats,
   registerTrade2DynamicStats,
@@ -1175,5 +1176,15 @@ describe("pricing 1.0.0 rules, synergy buckets, and legacy warnings", () => {
       map_tier: { min: 16 },
       map_magic_monsters: { min: 10 },
     });
+  });
+});
+
+describe("trade categories", () => {
+  // From https://www.pathofexile.com/api/trade2/data/filters: any other value makes the site refuse the search.
+  it.each(["Charms", "Life Flasks", "Mana Flasks", "Relics", "Skill Gems", "Body Armours", "Two Hand Maces", "Quarterstaves", "Foci", "Jewels", "Waystones"])("knows %s", (itemClass) => {
+    expect(isTrade2Category(itemClass)).toBe(true);
+  });
+  it("does not pass on a class the site has no category for", () => {
+    expect(isTrade2Category("Expedition Logbooks")).toBe(false);
   });
 });

@@ -1556,7 +1556,7 @@ describe("comp search performance and pricing provenance", () => {
     expect(guess).toMatchObject({ pricingMethod: "heuristic_fallback", priceStatus: "no_live_comps", priceSource: "heuristic", zeroCompFallback: true, confidence: "low" });
   });
 
-  it("spends at most three searches on an item nobody sells", async () => {
+  it("spends at most four searches on an item nobody sells", async () => {
     const base = recordedTrade2Fetch(pack);
     let searches = 0;
     let active = 0;
@@ -1579,8 +1579,8 @@ describe("comp search performance and pricing provenance", () => {
       expect(out.pricingMethod).toBe("heuristic_fallback");
       expect(out.priceStatus).toBe("no_live_comps");
       expect(out.priceSource).toBe("none");
-      // Level 0 always runs alone, and a rare never costs more than three searches.
-      expect(searches).toBeLessThanOrEqual(3);
+      // Level 0 always runs alone, and a rare never costs more than four searches.
+      expect(searches).toBeLessThanOrEqual(4);
       expect(maxActive).toBeLessThanOrEqual(2);
     } finally {
       if (prev === undefined) delete process.env.EXILE_MCP_COMP_LEVEL_CONCURRENCY;
@@ -2152,9 +2152,13 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       expect(size(bodies[0])).toBe(6);
       const melee = "explicit.stat_9187492";
       expect(JSON.stringify(wanted(bodies[1], "and"))).toContain(melee);
-      expect(wanted(bodies[1], "count").some((g: any) => g.value.min === 3 && g.filters.length === 4)).toBe(true);
-      expect(JSON.stringify(wanted(bodies[2], "and"))).toContain(melee);
-      expect(bodies).toHaveLength(3);
+      const anyOf = (b: any, min: number, of: number) => wanted(b, "count").some((g: any) => g.value.min === min && g.filters.length === of);
+      expect(anyOf(bodies[1], 4, 5)).toBe(true);
+      expect(anyOf(bodies[2], 3, 5)).toBe(true);
+      // The leech is given up altogether before a second modifier that carries the price.
+      expect(anyOf(bodies[3], 3, 4)).toBe(true);
+      expect(JSON.stringify(wanted(bodies[3], "and"))).toContain(melee);
+      expect(bodies).toHaveLength(4);
     });
 
     it("lets the market correct the rules where it clearly disagrees", () => {
@@ -2490,6 +2494,21 @@ describe("items that sell without modifiers", () => {
     expect((await priced(copied("Augment", "Currency", ["Jiquani's Thesis"], ["Stack Size: 1/10"]))).out.confidence).toBe("low");
   });
 
+  it("keeps the price of a gem instead of comparing its tags", async () => {
+    const listing = { id: "a", listing: { price: { amount: 4, currency: "divine" }, account: { name: "x" } }, item: { rarity: "Gem", baseType: "Lightning Arrow", typeLine: "Lightning Arrow", properties: [{ name: "Attack Damage", values: [["250%", 0]] }] } };
+    const base = market([]);
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/search/")) return new Response(JSON.stringify({ id: "Q1", total: 4, result: ["a", "b", "c", "d"] }), { status: 200 });
+      if (url.includes("/fetch/")) return new Response(JSON.stringify({ result: ["a", "b", "c", "d"].map((id) => ({ ...listing, id, listing: { ...listing.listing, account: { name: id } } })) }), { status: 200 });
+      return base(input, init);
+    }) as typeof fetch;
+    const item_text = copied("Skill Gems", "Gem", ["Lightning Arrow"], ["Attack, Projectile, Lightning", "Level: 20 (Max)"]);
+    const out = await priceItemWithComps({ item_text, liveComps: true, divine_in_exalted: 320, chaos_per_divine: 25, trade: trade(f) });
+    expect(out).toMatchObject({ estimatedMinDiv: 4, estimatedMaxDiv: 4 });
+    expect(out.unlisted ?? out.comparison ?? out.priceIsFloor).toBeUndefined();
+  });
+
   it("lists what an unidentified unique can be", async () => {
     const { out, bodies } = await priced(copied("Body Armours", "Unique", ["Silk Robe"], ["Item Level: 82"], ["Unidentified"]));
     expect(out.known).toMatchObject({ kind: "one_of", options: [{ name: "Temporalis" }, { name: "Cloak of Flame" }] });
@@ -2508,6 +2527,7 @@ describe("items that sell without modifiers", () => {
     ["a trial key by area level", copied("Trial Coins", "Currency", ["Djinn Barya"], ["Area Level: 80", "Number of Trials: 4"], ["Item Level: 80"]), { type: "Djinn Barya", filters: { misc_filters: { filters: { area_level: { min: 80 } } } } }],
     ["an unidentified rare", copied("Rings", "Rare", ["Amethyst Ring"], ["Item Level: 82"], ["Unidentified"]), { type: "Amethyst Ring", filters: { misc_filters: { filters: { identified: { option: "false" } } } } }],
     ["a charm", copied("Charms", "Magic", ["Ruby Charm of the Foliage"], ["Item Level: 80"], ["20% increased Duration"]), { type: "Ruby Charm", filters: { type_filters: { filters: { rarity: { option: "magic" } } } } }],
+    ["a flask by a category the site knows", copied("Mana Flasks", "Magic", ["Ultimate Mana Flask"], ["Item Level: 80"], ["40% increased Recovery rate"]), { filters: { type_filters: { filters: { category: { option: "flask.mana" } } } } }],
   ])("searches %s", async (_what, text, query) => {
     const { bodies } = await priced(text);
     expect(bodies[0]).toMatchObject(query);

@@ -78,6 +78,7 @@ import {
   clearTrade2AllocateStatsRegistry,
   clearTrade2DynamicStatsRegistry,
   hasTrade2DynamicStats,
+  isTrade2Category,
   registerTrade2AllocateStats,
   registerTrade2DynamicStats,
   getTrade2StatCandidates,
@@ -2753,6 +2754,7 @@ export async function searchTrade2(
   }
 
   const effectiveParams: Trade2LiveSearchParams = { ...params };
+  if (opts.copiedItem && !isTrade2Category(params.category)) delete effectiveParams.category;
   if (params.base_type && params.base_type.trim()) {
     const baseCheck = validateTrade2BaseType(params.base_type, opts.dataPath);
     if (baseCheck.error && !opts.copiedItem) throw new Error(baseCheck.error);

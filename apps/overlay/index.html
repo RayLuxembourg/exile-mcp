@@ -473,16 +473,6 @@
         }
         const limited = (live.comps?.levels || []).filter((l) => l.errorCode === "rate_limited");
         const retrySec = limited.length ? Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1 : undefined;
-        const learned = live.learned;
-        if (learned) {
-          return {
-            lead: "Rough estimate",
-            figure: `${money(learned.lowDiv)} to ${money(learned.highDiv)}`,
-            under: [`Worked out from what ${learned.trainedOn} real listings asked on ${learned.asOf}, not from ones like yours on sale now.`],
-            warn: limited.length ? "" : "Nothing close to it is on sale, so try the high end first.",
-            retrySec,
-          };
-        }
         if (known) return { lead: "A typical one asks", figure: money(known.eachDiv), under: ["Yours was not compared with the ones on sale, so good or bad rolls are not counted."], retrySec };
         if (limited.length) return { words: "No price yet", retrySec, under: [] };
         const n = live.comps?.count ?? 0;
@@ -595,7 +585,7 @@
         const { item, slots = {} } = data;
         const named = item.name && item.baseType && item.name.toLowerCase() !== item.baseType.toLowerCase();
         const facts = [];
-        if (item.ilvl) facts.push(`item level ${item.ilvl}`);
+        if (item.ilvl && /^Item Level:/m.test(item.raw)) facts.push(`item level ${item.ilvl}`);
         if (item.quality > 0) facts.push(`${item.quality}% quality`);
         if (item.fractured) facts.push("fractured");
         if (item.sanctified) facts.push("sanctified");
