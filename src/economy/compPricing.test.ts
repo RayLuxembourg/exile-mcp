@@ -1044,13 +1044,14 @@ describe("clean crafting-base valuation (Pandemonium Bane regression)", () => {
     expect(out.compSearchUrl).toBeTruthy();
     expect(bodies.length).toBeGreaterThanOrEqual(2);
 
+    // The item level goes last, and only once nothing with it is on sale.
+    expect(bodies.slice(0, 2).every((b) => b.query.filters.type_filters.filters.ilvl.min === 82)).toBe(true);
     // Every single query attempted must be guarded (either rarity: "magic" OR rarity: "rare" with open_affixes >= 3)
     for (const b of bodies) {
       const rarity = b?.query?.filters?.type_filters?.filters?.rarity?.option;
       expect(rarity).not.toBe("nonunique");
       expect(b?.query?.filters?.misc_filters?.filters?.corrupted?.option).toBe("false");
       expect(b?.query?.filters?.misc_filters?.filters?.fractured_item?.option).toBe("false");
-      expect(b?.query?.filters?.type_filters?.filters?.ilvl?.min).toBe(82);
       if (rarity === "rare") {
         const filters: Array<{ id: string; value?: { min?: number } }> = b.query.stats[0].filters;
         const openAffixFilter = filters.find((f) => f.id === "pseudo.pseudo_number_of_empty_affix_mods");
@@ -2587,6 +2588,65 @@ describe("items that sell without modifiers", () => {
   ])("searches %s", async (_what, text, query) => {
     const { bodies } = await priced(text);
     expect(bodies[0]).toMatchObject(query);
+  });
+});
+
+describe("items whose exact combination is not on sale", () => {
+  const CAP = [
+    "Item Class: Helmets", "Rarity: Magic", "Elusory Velvet Cap", "--------", "Quality: +28% (augmented)", "Evasion Rating: 576 (augmented)", "--------",
+    "Item Level: 81", "--------", '{ Prefix Modifier "Elusory" (Tier: 1) — Evasion }', "+202(177-207) to Evasion Rating",
+  ].join("\n");
+  type Seen = { quality?: number; ilvl?: number; sockets?: number; mods: number };
+  /** Lists items only for searches that `sells` accepts; anything that finds the whole combination is refused by the tests. */
+  const priced = async (text: string, sells: (q: Seen) => boolean, ask: (q: Seen) => number = () => 1) => {
+    const bodies: any[] = [];
+    const seen = (b: any): Seen => ({
+      quality: b.query.filters.type_filters?.filters.quality?.min,
+      ilvl: b.query.filters.type_filters?.filters.ilvl?.min,
+      sockets: b.query.filters.equipment_filters?.filters.rune_sockets?.min,
+      mods: b.query.stats.flatMap((g: any) => g.filters).length,
+    });
+    const f = makeSimpleFetch(bodies, (b) => {
+      const q = seen(b);
+      return sells(q) ? { total: 4, listings: Array.from({ length: 4 }, (_, k) => ({ amount: ask(q) + k / 10, currency: "divine", mods: ["+190 to Evasion Rating"] })) } : { total: 0, listings: [] };
+    });
+    const out = await priceItemWithComps({ item_text: text, liveComps: true, divine_in_exalted: 250, chaos_per_divine: 30, trade: trade(f) });
+    return { out, seen: bodies.map(seen) };
+  };
+
+  it("prices the modifier without the quality, and says what those listings lack", async () => {
+    const { out, seen } = await priced(CAP, (q) => q.mods > 0 && q.quality == null);
+    expect(out.priceStatus).toBe("live_verified");
+    expect(out.loosened).toEqual(["quality", "ilvl"]);
+    expect(out.priceIsFloor).toBe(true);
+    expect(out.unmatchedMods).toEqual(["28% quality", "item level 81"]);
+    expect(seen.length).toBeLessThanOrEqual(4);
+  });
+
+  it("takes the dearer part when both are on sale", async () => {
+    const { out } = await priced(CAP, (q) => (q.mods > 0) !== (q.quality != null), (q) => (q.quality ? 9 : 2));
+    expect(out.estimatedMinDiv).toBeGreaterThanOrEqual(9);
+    expect(out.fromParts).toBe(true);
+    expect(out.fair).toBeUndefined();
+    expect(out.unmatchedMods).toEqual(["+202 to Evasion Rating"]);
+  });
+
+  it("leaves no kind of item asking for a rare property to the end", async () => {
+    const kinds = [
+      ["Helmets", "Velvet Cap"], ["Body Armours", "Silk Robe"], ["Rings", "Sapphire Ring"], ["Bows", "Warmonger Bow"], ["Wands", "Attuned Wand"], ["Life Flasks", "Ultimate Life Flask"],
+    ];
+    for (const [cls, base] of kinds) {
+      for (const [rarity, name] of [["Normal", base], ["Magic", `Virile ${base}`], ["Rare", `Doom Song\n${base}`]]) {
+        clearTrade2SearchCache();
+        clearCompPriceCache();
+        resetTrade2RateLimitState();
+        const mods = rarity === "Normal" ? "" : '\n--------\n{ Prefix Modifier "Virile" (Tier: 1) — Life }\n+110(100-119) to maximum Life';
+        const { seen } = await priced(`Item Class: ${cls}\nRarity: ${rarity}\n${name}\n--------\nQuality: +28% (augmented)\n--------\nSockets: S S S\n--------\nItem Level: 82${mods}`, () => false);
+        const what = `${rarity} ${base}`;
+        expect(seen.some((q) => q.quality == null && q.sockets == null), what).toBe(true);
+        expect(seen.length, what).toBeLessThanOrEqual(4);
+      }
+    }
   });
 });
 

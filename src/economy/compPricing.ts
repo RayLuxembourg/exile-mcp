@@ -179,6 +179,8 @@ export type CompPriceResult = Omit<
   budget?: BudgetSearch;
   /** Locks that the listings found do not all meet: too few did, or the item is not usually searched by them. */
   loosened?: ItemTrait[];
+  /** Nobody sells the whole combination, so the price comes from listings that each have a part of it. */
+  fromParts?: boolean;
   /** The listings found, compared with the item modifier by modifier. */
   comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
@@ -236,6 +238,33 @@ export function itemLocks(item: ParsedPoe2Item): ItemLock[] {
     ...(item.baseType ? [{ id: "base" as const, label: item.baseType }] : []),
     ...OPEN_TRAITS.flatMap((t) => (open[t.side] ? [{ id: t.id, label: `${open[t.side]} ${open[t.side] === 1 ? t.one : t.many}` }] : [])),
   ];
+}
+
+/** Searches one item may take in a row before the site's limit cuts them off. */
+const MAX_SEARCHES = 4;
+const RARE_TRAITS = ["quality", "sockets", "ilvl"] as const;
+/** Quality above what anyone can add, which only some drops have. */
+const extraQuality = (quality: number) => `Extra quality: ${Math.max(0, quality - 20)}`;
+
+/**
+ * When nobody sells the whole combination, its parts are still for sale: the modifiers without the rare quality, sockets
+ * or item level, and a plain base that has those. The item is worth at least the dearer of the two.
+ */
+function partSearches(exact: CompLevelCandidate, asked: CompLevelCandidate, item: ParsedPoe2Item, league: string, soldAsBase: boolean): Array<{ candidate: CompLevelCandidate; dropped: ItemTrait[] }> {
+  const dropped = RARE_TRAITS.filter((t) => TRAIT_PARAMS[t].some((p) => asked.params[p] != null));
+  const params = (keep: (key: string) => boolean) => Object.fromEntries(Object.entries(asked.params).filter(([k]) => keep(k))) as Trade2LiveSearchParams;
+  const isRare = (key: string, traits: readonly ItemTrait[]) => traits.some((t) => (TRAIT_PARAMS[t] as readonly string[]).includes(key));
+  const out: Array<{ candidate: CompLevelCandidate; dropped: ItemTrait[] }> = [];
+  // On an ordinary rare the item level alone keeps hardly anything out.
+  if (dropped.some((t) => soldAsBase || t !== "ilvl")) out.push({ candidate: { tag: "part", labels: asked.labels, params: params((k) => !isRare(k, dropped)) }, dropped });
+  if (soldAsBase && item.baseType) {
+    const kept = Object.fromEntries(Object.entries(exact.params).filter(([k]) => isRare(k, ["quality", "sockets"])));
+    const base: Trade2LiveSearchParams = { league, base_type: item.baseType, corrupted: Boolean(item.corrupted), fractured: false, sort: "price_asc", limit: CHEAPEST_N };
+    // Anyone can add modifiers to a plain one, so that is what the base itself costs. Jewels, charms and the like have no plain ones.
+    const plain = exact.tag === "base" ? {} : { rarity: isGearClass(item.itemClass) && !/jewel/i.test(item.itemClass ?? "") ? ("normal" as const) : ("nonunique" as const) };
+    out.push({ candidate: { tag: "part", labels: [], params: { ...base, ...kept, ...plain } }, dropped: Object.keys(kept).length > 0 ? [] : dropped });
+  }
+  return out;
 }
 
 const isOpenLock = (l: ItemLock) => l.id !== "base";
@@ -337,7 +366,8 @@ type CompCandidateTag =
   | "clean_magic_base"
   | "clean_magic_base_proxy"
   | "clean_fractured_base"
-  | "clean_fractured_floor";
+  | "clean_fractured_floor"
+  | "part";
 
 interface CompLevelCandidate {
   params: Trade2LiveSearchParams;
@@ -367,7 +397,7 @@ const MAX_RANGE = 5;
 const uniqueWeight = (mod: string) => (/^Rune Sockets:/.test(mod) ? 0 : 1);
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 11;
+const COMP_LEVEL_CACHE_VERSION = 12;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -1997,6 +2027,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     if (/^Rune Sockets:/.test(label)) return 0;
     // Room for one more good modifier is worth about that modifier.
     if (/^Open (?:prefixes|suffixes|modifiers):/.test(label)) return TOTAL_WEIGHT;
+    if (/^Extra quality:/.test(label)) return TOTAL_WEIGHT;
     if (isDamageNumber(label)) return MAIN_DAMAGE_WEIGHT;
     if (isDefenceNumber(label)) return TOTAL_WEIGHT;
     if (/^\d+(?:%? total|% chaos resistance| life| energy shield)/.test(label)) return TOTAL_WEIGHT;
@@ -2190,6 +2221,10 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     ? [lockable.filter((l) => !input.ignore!.traits?.includes(l.id))]
     // The ladder for crafting bases looks for bare ones by itself.
     : openLocks.length > 0 && !cleanBasePlan ? [lockable, openLocks, []] : [[]];
+  // What the item is worth in parts, for when the whole is not on sale. Near searches already leave parts out, and a player's own locks stay.
+  const parts = input.ignore || isUnique || isWaystone || isTablet || near.length > 0
+    ? []
+    : partSearches(levelCandidates[0]!, byBase.length > 0 ? levelCandidates.at(-1)! : levelCandidates[Math.min(cleanBasePlan ? 1 : 2, levelCandidates.length - 1)]!, item, league, !item.fractured && (byBase.length > 0 || cleanBasePlan != null || item.rarity === "magic"));
   let strict = false;
   const crowds = new Set<CompLevelCacheEntry | null>();
 
@@ -2396,7 +2431,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     // Five searches in ten seconds is all the site allows. The exact search is the one that adds least after the locked ones.
     const first = near.length > 0 ? near.slice(0, 2) : levelCandidates.slice(1, 2);
     const wanted = strict ? (s === 0 ? first : first.slice(-1)) : near.length > 0 && stages.length > 1 ? first : stages.length > 1 && queue.length > 1 ? levelCandidates.slice(1) : levelCandidates;
-    const todo = queue.filter((q) => wanted.includes(q.candidate) || queue.length === 1).map((q) => ({ ...q, report: { level: q.i, stats: [...stage.map((l) => l.label), ...q.candidate.labels], total: 0, priced: 0, usable: 0 } as CompLevelReport }));
+    const todo = queue.filter((q) => wanted.includes(q.candidate) || queue.length === 1).slice(0, strict || parts.length === 0 ? undefined : Math.max(1, MAX_SEARCHES - searched.size - parts.length)).map((q) => ({ ...q, report: { level: q.i, stats: [...stage.map((l) => l.label), ...q.candidate.labels], total: 0, priced: 0, usable: 0 } as CompLevelReport }));
     let stopped = false;
     let pointer = 0;
     while (pointer < todo.length && !stopped) {
@@ -2423,7 +2458,23 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   }
   // The ladder for crafting bases asks for the base and the room by itself.
   const asked: Partial<Trade2LiveSearchParams> = currentBest()?.params ?? {};
+  let partDropped: ItemTrait[] | null = null;
+  if (parts.length > 0 && ((lockedBest?.best ?? currentBest())?.report.usable ?? 0) < MIN_USABLE) {
+    for (const { candidate, dropped } of parts) {
+      locks = [];
+      const level = levels.length;
+      const { report, entry } = await runLevel(level, candidate, { level, stats: candidate.labels.length > 0 ? candidate.labels : [item.baseType], total: 0, priced: 0, usable: 0 });
+      if (!entry) continue;
+      const { chaos, keptEntries, summary } = hydrateReport(report, entry);
+      if (!summary || summary.kept < MIN_USABLE || (partDropped && summary.median <= best!.median)) continue;
+      best = { ...candidate, level, chaos, keptEntries, outliersRemoved: summary.removed, median: summary.median, url: entry.tradeUrl, report };
+      partDropped = dropped;
+    }
+  }
   loosened = lockable.filter((l) => !locks.includes(l) && (l.id === "base" ? !asked.base_type : asked.open_affixes == null)).map((l) => l.id);
+  const settled = lockedBest ? lockedBest.best : currentBest();
+  // Say so when the price comes from listings without the rare part of this item.
+  if (settled && (settled.tag === "part" || settled.tag === "base")) loosened.push(...(partDropped ?? RARE_TRAITS.filter((t) => t !== "ilvl" && TRAIT_PARAMS[t].some((p) => levelCandidates[0]!.params[p] != null && settled.params[p] == null))));
   // A few listings that meet the locks say more than many that do not.
   if (lockedBest) ({ best, locks } = lockedBest);
   // Re-widen `best` after the closure assignments above (TypeScript flow analysis does not track them).
@@ -2454,19 +2505,21 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const openLines = (open: { prefix: number; suffix: number } | undefined) =>
     open ? comparedOpen.map((l) => openLine(l, l.id === "open_prefixes" ? open.prefix : l.id === "open_suffixes" ? open.suffix : open.prefix + open.suffix)) : [];
   const comparesSockets = item.sockets > 0 && !input.ignore?.traits?.includes("sockets");
+  // On finished armour and weapons the quality is already in the numbers.
+  const comparesQuality = !isUnique && item.quality > 20 && (item.rarity === "magic" || cleanBasePlan != null) && !input.ignore?.traits?.includes("quality");
   const seenCopies = new Map<string, { mods: readonly string[]; div: number; indexed: string | null; url: string | null }>();
   const addCopies = (entry: CompLevelCacheEntry | null) => {
     for (const it of [...(entry?.items ?? []), ...(entry?.dearer ?? [])]) {
       const chaos = toChaos(it.price, conv);
       if (chaos == null || !it.explicits) continue;
-      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...openLines(it.openAffixes), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
+      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...openLines(it.openAffixes), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : []), ...(comparesQuality ? [extraQuality(it.quality)] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
     }
   };
   (await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))).filter((e) => !crowds.has(e)).forEach(addCopies);
   // What sells by its base has nothing to compare modifier by modifier.
   const plainBase = byBase.length > 0 && (noLines || searchable === 0);
   if (!isWaystone && !isTablet && !plainBase && !onlyWeakest) {
-    const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...comparedOpen.map((l) => openLine(l, parseInt(l.label, 10))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : [])];
+    const ownLines = [...matchableLines(item).filter((l) => !ignoredKeys.has(normalizeModKey(l))), ...comparedOpen.map((l) => openLine(l, parseInt(l.label, 10))), ...(comparesSockets ? [`Rune Sockets: ${item.sockets}`] : []), ...(comparesQuality ? [extraQuality(item.quality)] : [])];
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);
     comparison = compareListings(ownLines, copies, !isUnique);
@@ -2478,6 +2531,13 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       const round = (n: number) => Number(Math.min(n, ...equals).toPrecision(2));
       unlisted = { lowDiv: round(fair.quickDiv), highDiv: round(fair.div), solid: true, stepUp: Math.round(fair.worth[0]!.factor * 10) / 10, learnedFrom: fair.learnedFrom };
     }
+    // Without a single one that has it, what the extra quality adds is a guess.
+    if (comparesQuality && !copies.some((c) => c.mods.some((l) => parseInt(l.split("Extra quality: ")[1] ?? "0", 10) > 0))) {
+      unlisted = null;
+      fair = null;
+    }
+    // A part of the item is no bargain next to it, however little it asks.
+    if (partDropped) fair = null;
     if (unlisted && unlisted.highDiv > unlisted.lowDiv * MAX_RANGE) unlisted = null;
     if (input.findUnderDiv) {
       // Dearest first: within a budget the best items sit just below it, not among the cheapest.
@@ -2665,11 +2725,12 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const uniqueKeyLabels = new Set([...(uniquePick?.variants ?? []), ...(uniquePick?.rolls ?? [])].map((s) => s.label));
   const unmatchedMods = [
     ...(best.tag === "unfractured_floor" ? ["fractured modifier"] : []),
+    ...loosened.flatMap((t) => (t === "quality" ? [`${item.quality}% quality`] : t === "sockets" ? [`${item.sockets} sockets`] : t === "ilvl" ? [`item level ${item.ilvl}`] : [])),
     ...(best.tag === "near"
       ? (comparison?.listings.find((l) => l.kind === "as_good") ? [] : missingFromMost(comparison, best.chaos.map(toDiv)))
       : keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label)),
   ];
-  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "near" || best.tag === "base" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
+  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "near" || best.tag === "base" || best.tag === "part" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
   const rawSum = summarizeCompPrices(best.chaos);
   if (rawSum.kept < MIN_USABLE || isLooseOneModFallback) {
     const droppedSockets = socketFilterDroppedNote(best);
@@ -2805,6 +2866,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     ...(fair ? { fair } : {}),
     ...(budget ? { budget } : {}),
     ...(loosened.length > 0 ? { loosened } : {}),
+    ...(partDropped ? { fromParts: true } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),

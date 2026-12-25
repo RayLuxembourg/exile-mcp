@@ -354,7 +354,7 @@
       /** Small sums read better in exalted. */
       function money(div) {
         const ex = data?.exchangeRates?.exaltedPerDivine;
-        return div < 0.1 && ex ? `${tidy(div * ex)} ex` : `${tidy(div)} div`;
+        return div < 0.1 && ex ? `${tidy(Math.round(div * ex * 10) / 10)} ex` : `${tidy(div)} div`;
       }
       /** Money for things worth less than a chaos orb too. */
       function smallMoney(p, n = 1) {
@@ -486,8 +486,8 @@
             lead: equals.length ? "Sell it for about" : "Nobody sells one like it. Estimated price",
             figure: cheap ? `${span(Math.round(est.lowDiv * rate), Math.round(est.highDiv * rate))} chaos` : `${span(est.lowDiv, est.highDiv)} div`,
             under: [
-              equals.length ? `${equals.length === 1 ? "Only one as good is on sale, asking" : "Only two as good are on sale, the cheaper for"} ${money(equals[0].div)}. That proves little, so this follows the slightly weaker ones.` : `The closest one asks ${money(closest.div)}${closest.extras.length ? ` and has ${short(closest.extras)}${lacks.length ? ` instead of ${short(lacks)}` : ""}` : lacks.length ? ` and has no ${short(lacks)}` : ""}.`,
-              `Start near ${money(est.highDiv)} and lower it if nobody asks. Worked out from ${plural(est.learnedFrom, "similar listing")}.`,
+              equals.length ? `${equals.length === 1 ? "Only one as good is on sale, asking" : "Only two as good are on sale, the cheaper for"} ${money(equals[0].div)}. That proves little, so this follows the slightly weaker ones.` : live.fromParts ? "It is priced from its parts: ones with these modifiers, and plain ones with the same rare properties." : `The closest one asks ${money(closest.div)}${closest.extras.length ? ` and has ${short(closest.extras)}${lacks.length ? ` instead of ${short(lacks)}` : ""}` : lacks.length ? ` and has no ${short(lacks)}` : ""}.`,
+              `Start near ${cheap ? chaos(est.highDiv) : money(est.highDiv)} and lower it if nobody asks. Worked out from ${plural(est.learnedFrom, "similar listing")}.`,
             ],
             warn: est.solid ? "" : "Rough estimate: even the closest ones miss a lot of what yours has.",
           };
@@ -547,7 +547,8 @@
         // Drawn from least to most important, so the picked mark ends up on top; labels are placed the other way round.
         const marks = [...groups].sort((a, b) => rank(b) - rank(a)).map((g) => {
           const l = cmp.listings[g.members[0]], n = g.members.length, on = has(g, picked);
-          const range = `${span(l.div, cmp.listings[g.members[n - 1]].div)} div`;
+          const top = cmp.listings[g.members[n - 1]].div;
+          const range = money(l.div) === money(top) ? money(l.div) : l.div < 0.1 ? `${money(l.div)} to ${money(top)}` : `${span(l.div, top)} div`;
           const lx = Math.min(W - 30, g.x);
           const room = !labels.some((o) => o.y === g.y && Math.abs(o.x - lx) < 50);
           if (room) labels.push({ x: lx, y: g.y });
@@ -692,8 +693,8 @@
       /** Says which locks were given up because too few listings met them. Finished items are not held to their base, which needs no word. */
       function loosenedNote(m) {
         const off = m.traits.filter((t) => m.loosened?.includes(t.id));
-        if (!off.length || !m.traits.some((t) => t.id.startsWith("open_"))) return "";
-        return `<p class="quiet small">Too few on sale match ${esc(off.map((t) => (t.id === "base" ? t.label : `the ${t.label}`)).join(" and "))}, so others are included.</p>`;
+        if (!off.length || !!(m.traits.some((t) => t.id.startsWith("open_")) || off.some((t) => t.id !== "base"))) return "";
+        return `<p class="quiet small">Too few on sale match ${esc(off.map((t) => (t.id === "base" ? t.label : `the ${t.id === "ilvl" ? "item level" : t.label}`)).join(" and "))}, so others are included.</p>`;
       }
 
       /** Switches for what a listing has to share with the item. */
