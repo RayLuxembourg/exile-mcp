@@ -102,6 +102,8 @@ export interface Trade2SearchParams {
   max_waystone_drop?: number;
   stats?: Array<Trade2StatFilterInput | string | unknown> | Record<string, unknown> | string;
   any_stats?: Array<Trade2StatFilterInput | string | unknown> | string;
+  /** Also match `stats` rolled as desecrated or crafted modifiers, or listed under another id with the same wording. */
+  stats_from_any_source?: boolean;
   min_any_match?: number;
   weighted_stats?: Array<Trade2StatFilterInput | unknown> | Record<string, number>;
   min_weighted_sum?: number;
@@ -2172,6 +2174,20 @@ export function registerTrade2DynamicStats(entries: Array<{ id: string; text: st
   }
 }
 
+/** Trade2 marks same-wording stats of other item groups with a suffix: "Recover #% of maximum Mana on Kill (Jewel)". */
+const wordingKey = (text: string) => foldStatText(text.replace(/\s*\((?:Local|Global|Jewel|Jewellery|Armour|Weapons)\)\s*$/i, ""));
+
+/** Every id an item can carry for the modifier behind one explicit id. An explicit filter skips desecrated and crafted ones. */
+function sameModifierIds(id: string): string[] {
+  const own = DYNAMIC_STATS_BY_ID.get(id);
+  if (!own || !id.startsWith("explicit.") || id.includes("|")) return [id];
+  const wording = wordingKey(own.text);
+  const ids = [...DYNAMIC_STATS_BY_ID.values()]
+    .filter((e) => ["explicit", "desecrated", "crafted"].includes(e.domain) && !e.id.includes("|") && wordingKey(e.text) === wording)
+    .map((e) => e.id);
+  return [id, ...ids.filter((x) => x !== id)];
+}
+
 /**
  * Returns true if dynamic `/api/trade2/data/stats` entries have been registered.
  */
@@ -3016,11 +3032,17 @@ export function buildTrade2SearchUrl(params: Trade2SearchParams, defaultLeague?:
       summary.push(`${params.min_charm_slots}+ Charm Slots`);
     }
   }
-  const combinedAndFilters = [...andStats.filters, ...extraAndFilters];
+  const anySourceFilters = params.stats_from_any_source
+    ? andStats.filters.map((filter) => ({ filter, ids: sameModifierIds(String(filter.id)) })).filter((x) => x.ids.length > 1)
+    : [];
+  const combinedAndFilters = [...andStats.filters.filter((f) => !anySourceFilters.some((x) => x.filter === f)), ...extraAndFilters];
   if (combinedAndFilters.length) {
     statGroups.push({ type: "and", filters: combinedAndFilters });
-    if (andStats.filters.length) summary.push(`${andStats.filters.length} stat(s)`);
   }
+  for (const { filter, ids } of anySourceFilters) {
+    statGroups.push({ type: "count", value: { min: 1 }, filters: ids.map((id) => ({ ...filter, id })) });
+  }
+  if (andStats.filters.length) summary.push(`${andStats.filters.length} stat(s)`);
 
   const anyStats = normalizeStatList(params.any_stats, statCtx);
   clampStatGroupFilters(anyStats);

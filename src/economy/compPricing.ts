@@ -219,7 +219,7 @@ const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 3;
+const COMP_LEVEL_CACHE_VERSION = 4;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -306,7 +306,7 @@ async function searchCompLevel(
       return cached;
     }
   }
-  const res = await searchTrade2(params, { ...trade, defaultLeague: league });
+  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league });
   const items: CompLevelCacheItem[] = res.items.map((it) => {
     const keyRolls = [
       ...new Set([

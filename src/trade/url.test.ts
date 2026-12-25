@@ -8,9 +8,11 @@ import {
   buildTrade2ExchangeUrl,
   buildTrade2SearchUrl,
   clearTrade2AllocateStatsRegistry,
+  clearTrade2DynamicStatsRegistry,
   DEFAULT_POE2_LEAGUE,
   getTrade2SkillLevelCap,
   registerTrade2AllocateStats,
+  registerTrade2DynamicStats,
   resolveTrade2Category,
   resolveTrade2Sort,
   resolveTrade2StatId,
@@ -28,6 +30,28 @@ afterEach(() => {
 });
 
 describe("trade/url stat resolution & league handling", () => {
+  it("matches a modifier from any source and under every id with the same wording", () => {
+    registerTrade2DynamicStats([
+      { id: "explicit.stat_2250533757", text: "#% increased Movement Speed" },
+      { id: "desecrated.stat_2250533757", text: "#% increased Movement Speed" },
+      { id: "fractured.stat_2250533757", text: "#% increased Movement Speed" },
+      { id: "explicit.stat_1030153674", text: "Recover #% of maximum Mana on Kill" },
+      { id: "explicit.stat_1604736568", text: "Recover #% of maximum Mana on Kill (Jewel)" },
+    ]);
+    try {
+      const stats = [{ text: "35% increased Movement Speed", min: 31 }, { text: "Recover 1% of maximum Mana on Kill", min: 1 }];
+      const groups = (r: ReturnType<typeof buildTrade2SearchUrl>) =>
+        (r.query as { query: { stats: Array<{ type: string; filters: Array<{ id: string }> }> } }).query.stats.map((g) => [g.type, ...g.filters.map((f) => f.id)]);
+      expect(groups(buildTrade2SearchUrl({ stats, stats_from_any_source: true }))).toEqual([
+        ["count", "explicit.stat_2250533757", "desecrated.stat_2250533757"],
+        ["count", "explicit.stat_1030153674", "explicit.stat_1604736568"],
+      ]);
+      expect(groups(buildTrade2SearchUrl({ stats }))).toEqual([["and", "explicit.stat_2250533757", "explicit.stat_1030153674"]]);
+    } finally {
+      clearTrade2DynamicStatsRegistry();
+    }
+  });
+
   it("resolves all 3 stat filters in the exact Vitalic Ring demo repro without dropping any", () => {
     const res = buildTrade2SearchUrl({
       category: "accessory.ring",
