@@ -316,6 +316,10 @@
         const ex = data?.exchangeRates?.exaltedPerDivine;
         return div < 0.1 && ex ? `${tidy(div * ex)} ex` : `${tidy(div)} div`;
       }
+      /** Money for things worth less than a chaos orb too. */
+      function smallMoney(p, n = 1) {
+        return p.eachChaos * n < 1 ? `${tidy(p.eachEx * n)} exalted` : p.eachDiv * n < 1 ? `${tidy(p.eachChaos * n)} chaos` : money(p.eachDiv * n);
+      }
       const link = (url, text, cls = "") => (/^https:\/\//.test(url || "") ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : "");
 
       function apiFetch(url, init) {
@@ -405,6 +409,25 @@
           const guess = offline.estimatedMaxDiv >= 0.05 ? `Rough guess without the trade site: ${span(offline.estimatedMinDiv, offline.estimatedMaxDiv)} div.` : "";
           return { words: "Live prices are off", under: [guess], turnOn: true };
         }
+        const known = live.known;
+        if (known?.kind === "market") {
+          const few = known.quantity < 10;
+          return {
+            lead: known.stack > 1 ? "Each one sells for" : "Sells for",
+            figure: smallMoney(known),
+            under: [known.stack > 1 ? `Your ${known.stack} are worth ${smallMoney(known, known.stack)}.` : "", few ? "" : "Market price, updated every half hour."],
+            warn: few ? `Only ${known.quantity} on the market, so the real price can be far off.` : "",
+          };
+        }
+        if (known?.kind === "one_of") {
+          const [best, ...others] = known.options;
+          return {
+            lead: others.length ? `Unidentified: it is one of ${known.options.length} uniques` : `Unidentified: it can only be ${best.name}`,
+            figure: others.length ? `${money(others.at(-1).eachDiv)} to ${money(best.eachDiv)}` : money(best.eachDiv),
+            under: [others.length ? `${known.options.slice(0, 3).map((o) => `${o.name} ${money(o.eachDiv)}`).join(", ")}${known.options.length > 3 ? ` and ${known.options.length - 3} more` : ""}.` : ""],
+            warn: others.length ? "The dear ones usually drop far less often." : "",
+          };
+        }
         const near = live.nearest;
         const compared = live.comparison?.listings?.length || live.comps?.count || 0;
         const basis = `${plural(compared, "listing")} compared${live.confidence === "low" ? "" : `, ${live.confidence} confidence`}`;
@@ -449,7 +472,19 @@
           };
         }
         const limited = (live.comps?.levels || []).filter((l) => l.errorCode === "rate_limited");
-        if (limited.length) return { words: "No price yet", retrySec: Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1, under: [] };
+        const retrySec = limited.length ? Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1 : undefined;
+        const learned = live.learned;
+        if (learned) {
+          return {
+            lead: "Rough estimate",
+            figure: `${money(learned.lowDiv)} to ${money(learned.highDiv)}`,
+            under: [`Worked out from what ${learned.trainedOn} real listings asked on ${learned.asOf}, not from ones like yours on sale now.`],
+            warn: limited.length ? "" : "Nothing close to it is on sale, so try the high end first.",
+            retrySec,
+          };
+        }
+        if (known) return { lead: "A typical one asks", figure: money(known.eachDiv), under: ["Yours was not compared with the ones on sale, so good or bad rolls are not counted."], retrySec };
+        if (limited.length) return { words: "No price yet", retrySec, under: [] };
         const n = live.comps?.count ?? 0;
         if (n) return { words: "Too few on sale to price", under: [`Only ${plural(n, "similar listing")}${live.comps.chaos ? `, around ${tidy(live.comps.chaos.median)} chaos` : ""}. Check the trade site before you sell.`] };
         if (live.emptyReason && live.emptyReason !== "zero_listings") return { words: "No price yet", under: ["The trade site did not answer. Copy the item again in a minute."] };

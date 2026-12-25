@@ -123,17 +123,17 @@ describe("Gold Ring regression (Morbid Coil)", () => {
       const url = String(input);
       if (url.includes("/search/")) {
         bodies.push(JSON.parse(String(init?.body)));
-        if (bodies.length < 3) return new Response(JSON.stringify({ id: "Q0", total: 0, result: [] }), { status: 200 });
+        if (bodies.length < 2) return new Response(JSON.stringify({ id: "Q0", total: 0, result: [] }), { status: 200 });
       }
       return base(input, init);
     }) as typeof fetch;
     const out = await priceItemWithComps({ item_text: RING, liveComps: true, trade: trade(f) });
     expect(out.pricingMethod).toBe("live_comps");
-    expect(out.comps.usedLevel).toBe(2);
-    const minOf = (b: any) => b.query.stats[0].filters.find((x: any) => x.id === "pseudo.pseudo_total_elemental_resistance").value.min;
+    expect(out.comps.usedLevel).toBe(1);
+    const minOf = (b: any) => b.query.stats.flatMap((g: any) => g.filters).find((x: any) => x.id === "pseudo.pseudo_total_elemental_resistance").value.min;
     expect(minOf(bodies[0])).toBeGreaterThan(minOf(bodies[1]));
-    // The third search asks for the most valuable modifier plus about half of the others.
-    expect(bodies[2].query.stats.some((g: any) => g.type === "count" && g.filters.length > g.value.min)).toBe(true);
+    // The second search asks for the most valuable modifier plus about half of the others.
+    expect(bodies[1].query.stats.some((g: any) => g.type === "count" && g.filters.length > g.value.min)).toBe(true);
   });
 
   it("returns no_live_comps with null ranges, compSearchUrl, and emptyReason when comps are zero (default strict mode)", async () => {
@@ -1556,7 +1556,7 @@ describe("comp search performance and pricing provenance", () => {
     expect(guess).toMatchObject({ pricingMethod: "heuristic_fallback", priceStatus: "no_live_comps", priceSource: "heuristic", zeroCompFallback: true, confidence: "low" });
   });
 
-  it("runs relaxation levels after a level-0 miss concurrently instead of serially", async () => {
+  it("spends at most three searches on an item nobody sells", async () => {
     const base = recordedTrade2Fetch(pack);
     let searches = 0;
     let active = 0;
@@ -1579,9 +1579,9 @@ describe("comp search performance and pricing provenance", () => {
       expect(out.pricingMethod).toBe("heuristic_fallback");
       expect(out.priceStatus).toBe("no_live_comps");
       expect(out.priceSource).toBe("none");
-      // 3 unique levels: level 0 alone, then at most 2 at a time.
-      expect(searches).toBe(3);
-      expect(maxActive).toBeGreaterThanOrEqual(2);
+      // Level 0 always runs alone, and a rare never costs more than three searches.
+      expect(searches).toBeLessThanOrEqual(3);
+      expect(maxActive).toBeLessThanOrEqual(2);
     } finally {
       if (prev === undefined) delete process.env.EXILE_MCP_COMP_LEVEL_CONCURRENCY;
       else process.env.EXILE_MCP_COMP_LEVEL_CONCURRENCY = prev;
@@ -2150,11 +2150,11 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       const wanted = (b: any, type: string) => b.query.stats.filter((g: any) => g.type === type);
       const size = (b: any) => wanted(b, "and").flatMap((g: any) => g.filters).length;
       expect(size(bodies[0])).toBe(6);
-      expect(size(bodies[1])).toBe(5);
       const melee = "explicit.stat_9187492";
+      expect(JSON.stringify(wanted(bodies[1], "and"))).toContain(melee);
+      expect(wanted(bodies[1], "count").some((g: any) => g.value.min === 3 && g.filters.length === 4)).toBe(true);
       expect(JSON.stringify(wanted(bodies[2], "and"))).toContain(melee);
-      expect(wanted(bodies[2], "count").some((g: any) => g.value.min === 3 && g.filters.length === 4)).toBe(true);
-      expect(JSON.stringify(wanted(bodies[3], "and"))).toContain(melee);
+      expect(bodies).toHaveLength(3);
     });
 
     it("lets the market correct the rules where it clearly disagrees", () => {
@@ -2450,5 +2450,66 @@ describe("poe.ninja exchange rates", () => {
     expect(r.chaosPerExalted).toBeCloseTo(0.08);
     expect(r.chaosPerCurrency!.mirror).toBeCloseTo(48975);
     expect(ninjaExchangeRatesFromResponse({ core: { primary: "exalted" }, lines: [] }, "")).toBeNull();
+  });
+});
+
+describe("items that sell without modifiers", () => {
+  const copied = (itemClass: string, rarity: string, names: string[], ...blocks: string[][]) =>
+    [[`Item Class: ${itemClass}`, `Rarity: ${rarity}`, ...names], ...blocks].map((b) => b.join("\n")).join("\n--------\n");
+  const MARKET: Record<string, Array<[string, number, number]>> = {
+    currency: [["Divine Orb", 320, 9000], ["Chaos Orb", 13, 9000], ["Exalted Orb", 1, 9000]],
+    uncutgems: [["Uncut Skill Gem (Level 19)", 16, 400], ["Uncut Skill Gem (Level 20)", 1120, 300]],
+    incursion: [["Jiquani's Thesis", 24000, 4]],
+    armour: [["Temporalis Silk Robe", 856000, 23], ["Cloak of Flame Silk Robe", 3, 400], ["Ghostwrithe Tattered Robe", 2, 90]],
+  };
+  const market = (bodies: any[]) =>
+    (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.poe2scout.com") {
+        const rows = MARKET[url.searchParams.get("category") ?? ""] ?? [];
+        return new Response(JSON.stringify({ Items: rows.map(([Text, CurrentPrice, CurrentQuantity]) => ({ Text, CurrentPrice, CurrentQuantity })) }), { status: 200 });
+      }
+      if (url.pathname.includes("/search/")) bodies.push(JSON.parse(String(init?.body)).query);
+      return new Response(JSON.stringify({ id: "Q0", total: 0, result: [] }), { status: 200 });
+    }) as typeof fetch;
+  const priced = async (item_text: string) => {
+    const bodies: any[] = [];
+    const out = await priceItemWithComps({ item_text, liveComps: true, divine_in_exalted: 320, chaos_per_divine: 25, trade: trade(market(bodies)) });
+    return { out, bodies };
+  };
+
+  it("looks up currency by name and spends no search on it", async () => {
+    const { out, bodies } = await priced(copied("Stackable Currency", "Currency", ["Divine Orb"], ["Stack Size: 7/10"]));
+    expect(out.known).toMatchObject({ kind: "market", name: "Divine Orb", eachDiv: 1, stack: 7 });
+    expect(out).toMatchObject({ priceStatus: "live_verified", priceSource: "price_book", estimatedMinDiv: 1, confidence: "high" });
+    expect(bodies).toHaveLength(0);
+  });
+
+  it("prices an uncut gem by its level and distrusts a thin market", async () => {
+    expect((await priced(copied("Uncut Skill Gems", "Currency", ["Uncut Skill Gem"], ["Level: 19"]))).out.known).toMatchObject({ eachEx: 16 });
+    expect((await priced(copied("Augment", "Currency", ["Jiquani's Thesis"], ["Stack Size: 1/10"]))).out.confidence).toBe("low");
+  });
+
+  it("lists what an unidentified unique can be", async () => {
+    const { out, bodies } = await priced(copied("Body Armours", "Unique", ["Silk Robe"], ["Item Level: 82"], ["Unidentified"]));
+    expect(out.known).toMatchObject({ kind: "one_of", options: [{ name: "Temporalis" }, { name: "Cloak of Flame" }] });
+    expect(bodies[0]).toMatchObject({ type: "Silk Robe", filters: { type_filters: { filters: { rarity: { option: "unique" } } }, misc_filters: { filters: { identified: { option: "false" } } } } });
+  });
+
+  it("falls back to a typical copy when a unique cannot be compared", async () => {
+    const { out } = await priced(copied("Body Armours", "Unique", ["Cloak of Flame", "Silk Robe"], ["Item Level: 82"], ["+30% to Fire Resistance"]));
+    expect(out.known).toMatchObject({ kind: "typical", eachEx: 3 });
+    expect(out.priceStatus).toBe("no_live_comps");
+  });
+
+  it.each([
+    ["a plain base by item level", copied("Body Armours", "Normal", ["Vile Robe"], ["Item Level: 82"]), { type: "Vile Robe", filters: { type_filters: { filters: { rarity: { option: "normal" }, ilvl: { min: 82 } } } } }],
+    ["a skill gem by level, quality and sockets", copied("Skill Gems", "Gem", ["Lightning Arrow"], ["Level: 20 (Max)", "Quality: +20% (augmented)"], ["Sockets: G G G G G "]), { type: "Lightning Arrow", filters: { type_filters: { filters: { quality: { min: 20 } } }, misc_filters: { filters: { gem_level: { min: 20 }, gem_sockets: { min: 5 } } } } }],
+    ["a trial key by area level", copied("Trial Coins", "Currency", ["Djinn Barya"], ["Area Level: 80", "Number of Trials: 4"], ["Item Level: 80"]), { type: "Djinn Barya", filters: { misc_filters: { filters: { area_level: { min: 80 } } } } }],
+    ["an unidentified rare", copied("Rings", "Rare", ["Amethyst Ring"], ["Item Level: 82"], ["Unidentified"]), { type: "Amethyst Ring", filters: { misc_filters: { filters: { identified: { option: "false" } } } } }],
+    ["a charm", copied("Charms", "Magic", ["Ruby Charm of the Foliage"], ["Item Level: 80"], ["20% increased Duration"]), { type: "Ruby Charm", filters: { type_filters: { filters: { rarity: { option: "magic" } } } } }],
+  ])("searches %s", async (_what, text, query) => {
+    const { bodies } = await priced(text);
+    expect(bodies[0]).toMatchObject(query);
   });
 });

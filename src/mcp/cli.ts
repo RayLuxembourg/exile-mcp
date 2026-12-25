@@ -47,6 +47,7 @@ import {
   type NinjaSearchPreset,
 } from "../meta/ninjaIndex.js";
 import { startOverlayServer } from "../overlay/server.js";
+import { warmPriceBook } from "../economy/priceBook.js";
 import { auditPobBuild, auditPobBuildWithEngine, comparePobBuilds } from "../pob/audit.js";
 import { buildBundleToIndexedBuild, importPoe2BuildFromPath } from "../pob/buildFile.js";
 import { engineStatus, pobSetupCommand, resolveEngine } from "../pob/engine.js";
@@ -75,7 +76,7 @@ import {
 } from "../trade/keyring.js";
 import { searchTrade2 } from "../trade/search.js";
 import { findCraftingBases, findCraftSnipes, findPobUpgrades } from "../trade/toolkit.js";
-import { buildTrade2ExchangeUrl, buildTrade2SearchUrl } from "../trade/url.js";
+import { buildTrade2ExchangeUrl, buildTrade2SearchUrl, resolveTradeLeague } from "../trade/url.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import { runInit } from "./init.js";
 import {
@@ -1578,6 +1579,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       mode,
       authToken: strFlag(flags, "token"),
     });
+    void warmPriceBook(resolveTradeLeague(defaultLeague));
     if (asJson) {
       printOutput(
         {

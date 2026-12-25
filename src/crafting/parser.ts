@@ -143,7 +143,8 @@ function resolveMagicBaseType(rawLine: string): string {
       if (words.length <= prefixStrip) continue;
       const candidate = words.slice(prefixStrip).join(" ");
       const matched = bases.get(candidate.toLowerCase());
-      if (matched) return matched;
+      // An upgraded base carries the upgrade in its name, and not every one is in the base list.
+      if (matched) return /^(?:Runemastered|Runeforged|Enriched)$/.test(words[prefixStrip - 1] ?? "") ? `${words[prefixStrip - 1]} ${matched}` : matched;
     }
   }
   return trimmed;

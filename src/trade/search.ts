@@ -326,6 +326,8 @@ export interface Trade2LiveSearchParams extends Trade2SearchParams {
 }
 
 export interface Trade2SearchOptions {
+  /** The names were copied from a real item, so a base missing from the bundled data is still searched for. */
+  copiedItem?: boolean;
   defaultLeague?: string;
   userAgent?: string;
   fetchImpl?: typeof fetch;
@@ -2753,7 +2755,7 @@ export async function searchTrade2(
   const effectiveParams: Trade2LiveSearchParams = { ...params };
   if (params.base_type && params.base_type.trim()) {
     const baseCheck = validateTrade2BaseType(params.base_type, opts.dataPath);
-    if (baseCheck.error) throw new Error(baseCheck.error);
+    if (baseCheck.error && !opts.copiedItem) throw new Error(baseCheck.error);
     effectiveParams.base_type = normalizeTrade2InputText(params.base_type);
   }
   if (params.unique_name && params.unique_name.trim()) {

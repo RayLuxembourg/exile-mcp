@@ -612,6 +612,11 @@ export const CATEGORY_ALIASES: Record<string, string> = {
   "precursor tablets": "map.tablet",
 };
 
+/** True for the item classes a character wears or socketed jewels: things sold by item level and modifiers. */
+export function isGearClass(itemClass?: string | null): boolean {
+  return /^(?:weapon|armour|accessory|jewel)/.test(CATEGORY_ALIASES[(itemClass ?? "").trim().toLowerCase()] ?? "");
+}
+
 export function resolveTrade2Category(raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();

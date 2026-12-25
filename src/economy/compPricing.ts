@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAX_ITEM_TEXT_BYTES } from "../crafting/parser.js";
+import { MAX_ITEM_TEXT_BYTES, parsePoe2Item } from "../crafting/parser.js";
 import { lruGet, lruSet, readResponseJsonWithCap } from "../net/httpLimits.js";
 import { resolveUserAgent } from "../net/userAgent.js";
 import {
@@ -32,8 +32,9 @@ import {
   estimateUnlisted,
   type UnlistedEstimate,
 } from "./compareListings.js";
+import { findKnownPrice, tradesByName, type KnownPrice } from "./priceBook.js";
 import { demandWorth } from "../data/modDemand-1.0.js";
-import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
+import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, isGearClass, resolveTrade2StatId, resolveTradeLeague } from "../trade/url.js";
 import { fetchPoe2ScoutPrices } from "../meta/fetchers.js";
 import { readTrade2DiskCache, writeTrade2DiskCache } from "../trade/diskCache.js";
 import { loadLiveCalibrationProfile, recordLiveCalibrationObservation } from "./calibration.js";
@@ -161,6 +162,8 @@ export type CompPriceResult = Omit<
   nearest?: NearestCopies;
   /** Price of an item that nobody sells, worked out from lesser ones. */
   unlisted?: UnlistedEstimate;
+  /** Price known by name: what currency, runes and gems trade at, or what a typical copy of a unique asks. */
+  known?: KnownPrice;
   /** The listings found, compared with the item modifier by modifier. */
   comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
@@ -270,6 +273,7 @@ interface CompStat {
 
 type CompCandidateTag =
   | "standard"
+  | "base"
   | "unfractured_floor"
   | "near"
   | "unique"
@@ -390,7 +394,7 @@ async function searchCompLevel(
       return cached;
     }
   }
-  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league });
+  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league, copiedItem: true });
   const items: CompLevelCacheItem[] = res.items.map((it) => {
     const keyRolls = [
       ...new Set([
@@ -950,6 +954,55 @@ function levelParams(
   };
 }
 
+/** Item levels at which a base can roll better modifiers; buyers search by these steps. */
+const BASE_ILVL_STEPS = [82, 81, 79, 75, 70, 65];
+
+/** Searches for what is sold by its base rather than its modifiers: plain bases, unidentified items, gems, small jewels, charms and trial keys. */
+function buildBaseLevelCandidates(stats: { pseudo: CompStat[]; mods: CompStat[] }, item: ParsedPoe2Item, headerMetrics: ParsedItemHeaderMetrics, league?: string): CompLevelCandidate[] {
+  if (!item.baseType) return [];
+  const gem = /\bgems?\b/i.test(item.itemClass ?? "");
+  const gear = isGearClass(item.itemClass);
+  const unidentified = /^Unidentified$/m.test(item.raw);
+  const gemLevel = gem ? Number(item.raw.match(/^Level: (\d+)/m)?.[1]) || undefined : undefined;
+  const areaLevel = gear ? undefined : Number(item.raw.match(/^Area Level: (\d+)/m)?.[1]) || undefined;
+  const minIlvl = gear && !/jewel/i.test(item.itemClass ?? "") ? BASE_ILVL_STEPS.find((step) => item.ilvl >= step) : undefined;
+  const common: Trade2LiveSearchParams = {
+    league,
+    base_type: item.baseType,
+    // Only equipment, charms and relics have a rarity on the trade site that says something.
+    ...(gem || (item.rarity === "normal" && !gear) ? {} : { rarity: item.rarity }),
+    ...(unidentified ? { identified: false } : {}),
+    corrupted: Boolean(item.corrupted),
+    sort: "price_asc",
+    limit: CHEAPEST_N,
+  };
+  const step = gemLevel ? [`Level ${gemLevel}+`] : areaLevel ? [`Area level ${areaLevel}+`] : minIlvl ? [`Item level ${minIlvl}+`] : [];
+  const stepped: Trade2LiveSearchParams = {
+    ...common,
+    ...(gemLevel ? { min_gem_level: gemLevel } : {}),
+    ...(areaLevel ? { min_area_level: areaLevel } : {}),
+    ...(minIlvl ? { min_ilvl: minIlvl } : {}),
+  };
+  const sockets = gem ? item.sockets : isExceptionalSocketsForClass(item.itemClass ?? "", item.sockets) ? item.sockets : 0;
+  const extras: Trade2LiveSearchParams = {
+    ...(item.quality >= (gem ? 1 : 21) ? { min_quality: item.quality } : {}),
+    ...(sockets > 0 ? (gem ? { min_gem_sockets: sockets } : { min_rune_sockets: sockets }) : {}),
+  };
+  const kind = unidentified ? `Unidentified ${item.baseType}` : item.baseType;
+  const plain: CompLevelCandidate = { tag: "base", labels: [kind, ...step], params: stepped };
+  const out: CompLevelCandidate[] = [];
+  if (stats.pseudo.length + stats.mods.length > 0) {
+    const exact = levelParams(stats, LEVELS[0], item, headerMetrics, league);
+    out.push({ tag: "base", labels: [...exact.labels, kind], params: { ...common, stats: exact.params.stats } });
+    if (item.itemClass) out.push({ tag: "base", labels: exact.labels, params: { ...exact.params, base_type: undefined, min_ilvl: undefined, rarity: "magic" } });
+  } else if (Object.keys(extras).length > 0) {
+    out.push({ ...plain, labels: [...plain.labels, ...(extras.min_quality ? [`Quality ${extras.min_quality}+`] : []), ...(sockets > 0 ? [`${sockets} sockets`] : [])], params: { ...stepped, ...extras } });
+  }
+  out.push(plain);
+  if (step.length > 0 && !gem) out.push({ tag: "base", labels: [kind], params: common });
+  return out;
+}
+
 function buildCleanCraftingBaseCandidates(
   stats: { pseudo: CompStat[]; mods: CompStat[] },
   item: {
@@ -1289,10 +1342,10 @@ function nearLevels(
     },
   });
   const all = [...core].sort((a, b) => Number(b.otherSource ?? false) - Number(a.otherSource ?? false));
-  return [
-    ask(core, { stats: all.map(toFilter), ...(own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {}) }),
-    ...[1, 2].filter((n) => rest.length > n).map((n) => ask([best!], { stats: [toFilter(best!)], any_stats: rest.map(toFilter), min_any_match: rest.length - n })),
-  ];
+  const unfinished = own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {};
+  // "Any one missing" also finds the ones that miss nothing, so those need no search of their own.
+  const loose = [1, 2].filter((n) => rest.length > n).map((n) => ask([best!], { stats: [toFilter(best!)], any_stats: rest.map(toFilter), min_any_match: rest.length - n, ...unfinished }));
+  return loose.length > 0 ? loose : [ask(core, { stats: all.map(toFilter), ...unfinished })];
 }
 
 /** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
@@ -1547,11 +1600,48 @@ async function resolveCompExchangeRates(league: string, opts: Trade2SearchOption
   return rates;
 }
 
+/** True when the player can act on the result: a range, a bracket or an estimate. */
+const hasPrice = (r: CompPriceResult) => r.estimatedMinDiv != null || r.nearest != null || r.unlisted != null;
+
+/**
+ * Prices any item. What trades by name (currency, runes, gems) is looked up; everything else is compared with listings,
+ * and a unique that cannot be compared falls back to what a typical copy costs.
+ */
+export async function priceItemWithComps(input: CompPriceInput): Promise<CompPriceResult> {
+  const live = input.liveComps ?? process.env.EXILE_MCP_LIVE_COMPS !== "0";
+  const item = parsePoe2Item(input.item_text);
+  const league = resolveTradeLeague(input.league ?? input.trade?.defaultLeague);
+  const lookUp = () => findKnownPrice(item, league, input.trade?.fetchImpl);
+  const byName = live && tradesByName(item) ? await lookUp() : null;
+  const result = await priceFromListings(byName ? { ...input, liveComps: false } : input);
+  if (byName) {
+    const { eachEx, eachDiv, eachChaos, quantity } = byName;
+    return {
+      ...result,
+      known: byName,
+      priceStatus: "live_verified",
+      priceSource: "price_book",
+      confidence: quantity >= 10 ? "high" : "low",
+      emptyReason: undefined,
+      caveat: `Market price of one, from poe2scout (${quantity} on the market).`,
+      estimatedMinEx: eachEx,
+      estimatedMaxEx: eachEx,
+      estimatedMinDiv: eachDiv,
+      estimatedMaxDiv: eachDiv,
+      estimatedMinChaos: eachChaos,
+      estimatedMaxChaos: eachChaos,
+    };
+  }
+  if (!live || hasPrice(result) || item.rarity !== "unique") return result;
+  const known = await lookUp();
+  return known ? { ...result, known } : result;
+}
+
 /**
  * Prices an item from live Trade2 comps first (pseudo totals + top mods, relaxed progressively), falling back to the
  * zero-comp heuristic (labelled `heuristic_fallback`, low confidence) only when comps are insufficient or unavailable.
  */
-export async function priceItemWithComps(input: CompPriceInput): Promise<CompPriceResult> {
+async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult> {
   if (typeof input.item_text !== "string" || Buffer.byteLength(input.item_text, "utf8") > MAX_ITEM_TEXT_BYTES) {
     throw new Error(`Item text exceeds ${MAX_ITEM_TEXT_BYTES} byte safety limit`);
   }
@@ -1774,7 +1864,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   const heuristic = base();
   const item = heuristic.item;
-  const isUnique = item.rarity === "unique";
+  // An unidentified unique shows only its base.
+  const isUnique = item.rarity === "unique" && !/^Unidentified$/m.test(item.raw);
   const isTablet = !isUnique && isTabletItem(item);
   const isWaystone = !isUnique && isWaystoneItem(item);
   const isJewel = !isTablet && !isWaystone && isJewelItem(item.itemClass, item.baseType);
@@ -1793,7 +1884,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       ...tagDomainLines(isUnique || item.corrupted ? item.enchants : item.enchants?.filter((e) => !/^Allocates\s/i.test(e)), "enchant"),
     ]),
   ].filter((l) => !ignoredKeys.has(normalizeModKey(l)));
-  if (!isUnique && !isTablet && !isWaystone && lines.length === 0 && headerMetrics.dps == null && headerMetrics.spirit == null) {
+  const noLines = !isUnique && !isTablet && !isWaystone && (lines.length === 0 || item.rarity === "normal");
+  if (noLines && !item.baseType) {
     return buildNoCompsResult({
       status: "no_live_comps",
       reason: "item has no explicit mods to search",
@@ -1884,21 +1976,17 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     ...stats.omitted,
   ];
 
-  if (!isUnique && !isTablet && !isWaystone) {
-    if (isJewel && stats.pseudo.length + stats.mods.length < 2) {
-      return buildNoCompsResult({
-        status: "no_live_comps",
-        reason: "jewel has fewer than 2 searchable mods; refusing 1-mod floor",
-        emptyReason: "no_searchable_mods",
-      });
-    }
-    if (stats.pseudo.length + stats.mods.length === 0 && headerMetrics.dps == null && headerMetrics.spirit == null) {
-      return buildNoCompsResult({
-        status: "no_live_comps",
-        reason: "no searchable mods",
-        emptyReason: "no_searchable_mods",
-      });
-    }
+  const searchable = stats.pseudo.length + stats.mods.length;
+  // Too little to search by: what sells is the base (or the gem, the key, the charm) itself.
+  const byBase = !isUnique && !isTablet && !isWaystone && (noLines || searchable < (isJewel ? 2 : 1))
+    ? buildBaseLevelCandidates(noLines ? { pseudo: [], mods: [] } : stats, item, headerMetrics, league)
+    : [];
+  if (!isUnique && !isTablet && !isWaystone && searchable === 0 && byBase.length === 0) {
+    return buildNoCompsResult({
+      status: "no_live_comps",
+      reason: "no searchable mods",
+      emptyReason: "no_searchable_mods",
+    });
   }
 
   const cleanBase = assessCleanCraftingBase(item, heuristic.modBreakdown, input.dataPath);
@@ -1922,7 +2010,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     (hasNonFracturedHighTier || hasKnownChaseSuffix);
 
   const cleanBasePlan =
-    !isUnique && cleanBase.isCleanCraftingBase
+    !isUnique && byBase.length === 0 && cleanBase.isCleanCraftingBase
       ? buildCleanCraftingBaseCandidates(stats, item, headerMetrics, cleanBase, league, { isTwoModFracturedBase })
       : null;
 
@@ -1957,9 +2045,11 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
   }
 
-  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan ? [] : nearLevels(stats, weightOf, item, headerMetrics, league);
+  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan || byBase.length > 0 ? [] : nearLevels(stats, weightOf, item, headerMetrics, league);
   const levelCandidates: CompLevelCandidate[] = isUnique
     ? uniqueCandidates(uniquePick)
+    : byBase.length > 0
+    ? byBase
     : isWaystone
       ? buildWaystoneLevelCandidates(item, league)
       : isTablet
@@ -2189,7 +2279,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     }
     // Stop as soon as level 0 meets MIN_USABLE (preserving tighter level-0 comps), or when >= minComps.
     if (i === 0 && report.usable >= MIN_USABLE) return { stop: true };
-    return { stop: report.usable >= minComps };
+    // Every search counts against a tight limit, and a few near copies are enough to learn from.
+    return { stop: report.usable >= (candidate.tag === "near" ? MIN_USABLE : minComps) };
   };
 
   // Level 0 runs alone (highest hit probability), then remaining levels run in small
@@ -2417,7 +2508,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       ? (comparison?.listings.find((l) => l.kind === "as_good") ? [] : missingFromMost(comparison, best.chaos.map(toDiv)))
       : keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label)),
   ];
-  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "near" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
+  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "near" || best.tag === "base" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
   const rawSum = summarizeCompPrices(best.chaos);
   if (rawSum.kept < MIN_USABLE || isLooseOneModFallback) {
     const droppedSockets = socketFilterDroppedNote(best);

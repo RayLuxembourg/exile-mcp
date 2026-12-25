@@ -36,7 +36,7 @@ export interface PricingCalibrationProfile {
 /** Canonical pricing method enum emitted by every pricer. */
 export type PricingMethod = "live_comps" | "heuristic_fallback";
 /** Explicit provenance of the returned numbers: live trade comps, the zero-comp model, or nothing usable. */
-export type PriceSource = "live_comps" | "heuristic" | "none";
+export type PriceSource = "live_comps" | "heuristic" | "none" | "price_book";
 /** Historical string older clients/telemetry emitted for the zero-comp heuristic; still parsed, never emitted. */
 export const LEGACY_ZERO_COMP_PRICING_METHOD = "zero_comp_fundamental_heuristic";
 export const PRICING_METHODS: readonly PricingMethod[] = ["live_comps", "heuristic_fallback"];
