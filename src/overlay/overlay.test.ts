@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiAdvisor } from "./aiAdvisor.js";
-import { createOverlayServer, startOverlayServer, type RunningOverlayServer } from "./server.js";
+import { inspectOverlayItem, createOverlayServer, startOverlayServer, type RunningOverlayServer } from "./server.js";
 import { StashWatcher } from "./stashWatcher.js";
 
 const MAGIC_SEKHEMA_SANDALS = `Item Class: Boots
@@ -275,6 +275,19 @@ describe("overlay companion server", () => {
     });
     expect(craftRepRes.status).toBe(200);
     expect(((await craftRepRes.json()) as { totalReports: number }).totalReports).toBe(2);
+  });
+
+  it("GET /api/top-gear lists items that can be priced as they are", async () => {
+    const srv = await startOverlayServer({ port: 0, clientLogPath: null });
+    activeServers.push(srv);
+    const { of, gear } = (await (await fetch(`${srv.url}/api/top-gear`)).json()) as { of: number; gear: Array<{ name?: string; worn: number; text: string }> };
+    expect(gear.length).toBeGreaterThan(20);
+    for (const g of gear) {
+      expect(g.worn).toBeLessThanOrEqual(of);
+      const seen = await inspectOverlayItem({ rawText: g.text });
+      expect(seen.item.rarity).toBe(g.name ? "unique" : "rare");
+      expect(seen.topBuilds?.worn).toBe(g.name ? g.worn : undefined);
+    }
   });
 
   it("POST /api/craft prices the base and returns steps, and refuses items that can't be planned", async () => {

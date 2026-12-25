@@ -4802,7 +4802,8 @@ export function createExileMcpMcpHandler(opts: ExileMcpServerOptions = {}) {
                   : undefined,
               dataPath: opts.dataPath,
             };
-            const out = await priceItemWithComps(priceInput);
+            const priced = await priceItemWithComps(priceInput);
+            const out = priced.fair ? { ...priced, fair: { ...priced.fair, listings: priced.fair.listings.slice(0, 5) } } : priced;
             return {
               jsonrpc: "2.0",
               id,

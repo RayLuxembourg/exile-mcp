@@ -162,7 +162,7 @@ function rollShare(mine: number, theirs: number | null, state: RollState): numbe
 
 const divText = (n: number) => `${n >= 10 ? Math.round(n) : Math.round(n * 100) / 100} div`;
 
-type Copy = { mods: readonly string[]; div: number; indexed?: string | null; url?: string | null };
+export type Copy = { mods: readonly string[]; div: number; indexed?: string | null; url?: string | null };
 
 /** A damage or defence number is a main one from this share of the item's total; below the lower share it is ignored. */
 const MAIN_NUMBER_SHARE = 0.5;
@@ -182,7 +182,7 @@ function numberShares(rolls: ReadonlyMap<string, Roll>): Map<string, number> {
 
 const rangeText = (line: string | undefined) => line?.match(/\d+(?:\.\d+)?(?:-| to )\d+(?:\.\d+)?/)?.[0];
 
-function measure(lines: readonly string[], copies: readonly Copy[], sumResistances: boolean): ComparedListing[] {
+export function measure(lines: readonly string[], copies: readonly Copy[], sumResistances: boolean): ComparedListing[] {
   const isRes = (l: string) => sumResistances && ELEMENTAL_RES_RE.test(normalizeModKey(l));
   const mine = readRolls(lines.filter((l) => !isRes(l)));
   const shares = numberShares(mine);

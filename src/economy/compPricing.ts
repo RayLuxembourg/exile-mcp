@@ -32,6 +32,7 @@ import {
   estimateUnlisted,
   type UnlistedEstimate,
 } from "./compareListings.js";
+import { learnFairPrice, type FairPrice } from "./fairPrice.js";
 import { findKnownPrice, tradesByName, type KnownPrice } from "./priceBook.js";
 import { demandWorth } from "../data/modDemand-1.0.js";
 import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, isGearClass, resolveTrade2StatId, resolveTradeLeague } from "../trade/url.js";
@@ -127,6 +128,13 @@ function minRoll(c: CompStat, factor: number, precision = 1): number {
   return Math.floor(c.base! * factor * precision) / precision;
 }
 
+export interface BudgetSearch {
+  underDiv: number;
+  total: number | null;
+  url: string | null;
+  retryAfterSec?: number;
+}
+
 export type CompPriceResult = Omit<
   ZeroCompPriceEstimate,
   | "pricingMethod"
@@ -164,6 +172,10 @@ export type CompPriceResult = Omit<
   unlisted?: UnlistedEstimate;
   /** Price known by name: what currency, runes and gems trade at, or what a typical copy of a unique asks. */
   known?: KnownPrice;
+  /** What the item and every listing found should cost, learned from all of them together. */
+  fair?: FairPrice;
+  /** What the search within the player's budget found; `total` is null when the trade site refused it. */
+  budget?: BudgetSearch;
   /** The listings found, compared with the item modifier by modifier. */
   comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
@@ -253,6 +265,8 @@ export interface CompPriceInput {
   allowHeuristicGuess?: boolean;
   /** Parts of the item that listings need not match. */
   ignore?: CompIgnore;
+  /** Also looks for the best similar items that ask at most this much. */
+  findUnderDiv?: number;
   trade?: Trade2SearchOptions;
   /** Fewest usable comps for a confident answer (default 5); below `minComps` but >= 3 is labelled low confidence. */
   minComps?: number;
@@ -305,9 +319,14 @@ const LEVELS = [
 const DEFENCE_ROLL_RE = /increased .*\b(?:Armour|Evasion|Energy Shield)\b|to (?:Armour|Evasion Rating|maximum Energy Shield)|\d energy shield$/i;
 const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
+const READ_MORE = 30;
+/** Guesses that are usually further off than this are not shown as a price. */
+const MAX_FAIR_ERROR = 2;
+/** Copies of a unique differ only in their rolls, and the market itself shows which of those matter. */
+const uniqueWeight = (mod: string) => (/^Rune Sockets:/.test(mod) ? 0 : 1);
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 9;
+const COMP_LEVEL_CACHE_VERSION = 10;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -344,6 +363,8 @@ interface CompLevelCacheEntry {
   tradeUrl: string;
   prices: Array<Trade2ItemPrice | null>;
   items: CompLevelCacheItem[];
+  /** Dearer listings of the same search. They teach what modifiers are worth but set no price themselves. */
+  dearer?: CompLevelCacheItem[];
 }
 
 function formatAgeLabel(indexed: string | null, nowMs: number): string | null {
@@ -397,8 +418,8 @@ async function searchCompLevel(
       return cached;
     }
   }
-  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league, copiedItem: true });
-  const items: CompLevelCacheItem[] = res.items.map((it) => {
+  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league, copiedItem: true, readMore: READ_MORE });
+  const all: CompLevelCacheItem[] = res.items.map((it) => {
     const keyRolls = [
       ...new Set([
         ...(it.fracturedMods ?? []),
@@ -425,11 +446,13 @@ async function searchCompLevel(
       directUrl: it.direct_url ?? null,
     };
   });
+  const items = all.slice(0, CHEAPEST_N);
   const entry: CompLevelCacheEntry = {
     total: res.total,
     tradeUrl: res.trade_url,
     prices: items.map((it) => it.price),
     items,
+    dearer: all.slice(CHEAPEST_N),
   };
   if (!noCache && cacheTtl > 0) {
     writeTrade2DiskCache(COMP_LEVEL_CACHE_NAMESPACE, cacheKey, entry, cacheTtl, cacheOpts);
@@ -1302,6 +1325,7 @@ const MAX_NEAR_STATS = 6;
 
 /** With all six modifiers in place the item level no longer matters. */
 const FULL_ITEM_MODS = 6;
+const FULL_JEWEL_MODS = 4;
 /** Resistance and life totals count like one good modifier of their own. */
 const TOTAL_WEIGHT = 2.4;
 /** Weapon damage is what the weapon is bought for. */
@@ -1349,11 +1373,12 @@ function nearLevels(
       limit: CHEAPEST_N,
     },
   });
-  const unfinished = own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {};
+  const isJewel = /^Jewels?$/i.test(item.itemClass ?? "");
+  const unfinished = !isJewel && own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {};
   // "Any one missing" also finds the ones that miss nothing, so those need no search of their own.
   const missing = (n: number, from: CompStat[]) => ask([best], { stats: [toFilter(best)], any_stats: from.slice(1).map(toFilter), min_any_match: from.length - 1 - n, ...unfinished });
   // Last resort: give up the cheap modifiers altogether and miss one of those that carry the price.
-  return [missing(1, ranked), ...(ranked.length > MIN_NEAR_STATS ? [missing(2, ranked)] : []), ...(core.length < ranked.length && core.length > 3 ? [missing(1, core)] : [])];
+  return [missing(1, ranked), ...(ranked.length > MIN_NEAR_STATS || isJewel ? [missing(2, ranked)] : []), ...(core.length < ranked.length && core.length > 3 ? [missing(1, core)] : [])];
 }
 
 /** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
@@ -1661,6 +1686,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const cacheLeagueKey = (input.league ?? input.trade?.defaultLeague ?? DEFAULT_POE2_LEAGUE).trim().toLowerCase();
   const resultCacheKey = [
     JSON.stringify(input.ignore ?? null),
+    input.findUnderDiv ?? "",
     itemTextHash,
     cacheLeagueKey,
     allowHeuristicGuess ? "guess" : "strict",
@@ -1727,6 +1753,8 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   let nearest: NearestCopies | null = null;
   let comparison: ListingComparison | null = null;
   let unlisted: UnlistedEstimate | null = null;
+  let fair: FairPrice | null = null;
+  let budget: BudgetSearch | null = null;
   const buildNoCompsResult = (opts: {
     status: "no_live_comps" | "thin_market";
     reason: string;
@@ -1840,6 +1868,8 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
       ...(nearest ? { nearest } : {}),
       ...(comparison ? { comparison } : {}),
       ...(unlisted ? { unlisted } : {}),
+      ...(fair ? { fair } : {}),
+      ...(budget ? { budget } : {}),
       ...(opts.fracturedFloorDiv != null ? { fractured_floor_div: opts.fracturedFloorDiv } : {}),
       compSearchUrl: resolvedUrl,
       tradeSearchUrl: resolvedUrl,
@@ -2052,7 +2082,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
   }
 
-  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan || byBase.length > 0 ? [] : nearLevels(stats, weightOf, item, headerMetrics, league);
+  const near = isUnique || isWaystone || isTablet || cleanBasePlan || byBase.length > 0 ? [] : nearLevels(stats, weightOf, item, headerMetrics, league);
   const levelCandidates: CompLevelCandidate[] = isUnique
     ? uniqueCandidates(uniquePick)
     : byBase.length > 0
@@ -2110,7 +2140,7 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   const queue: Array<{ i: number; candidate: CompLevelCandidate; report: CompLevelReport }> = [];
   const seen = new Set<string>();
   // Nobody lists the same full rare twice, and the first near search finds an equal one too: save the exact search.
-  const skipExact = near.length > 0 && searchable >= FULL_ITEM_MODS;
+  const skipExact = near.length > 0 && searchable >= (isJewel ? FULL_JEWEL_MODS : FULL_ITEM_MODS);
   for (const [i, candidate] of levelCandidates.entries()) {
     if (i === 0 && skipExact) continue;
     const key = JSON.stringify(candidate.params);
@@ -2341,13 +2371,14 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   }
   const comparesSockets = item.sockets > 0 && !input.ignore?.traits?.includes("sockets");
   const seenCopies = new Map<string, { mods: readonly string[]; div: number; indexed: string | null; url: string | null }>();
-  for (const entry of await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))) {
-    for (const it of entry?.items ?? []) {
+  const addCopies = (entry: CompLevelCacheEntry | null) => {
+    for (const it of [...(entry?.items ?? []), ...(entry?.dearer ?? [])]) {
       const chaos = toChaos(it.price, conv);
       if (chaos == null || !it.explicits) continue;
       seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: [...(it.lines ?? []), ...(comparesSockets ? [`Rune Sockets: ${it.sockets}`] : [])], div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
     }
-  }
+  };
+  (await Promise.all([...searched.values()].filter((p) => p !== weakest).map((p) => p.catch(() => null)))).forEach(addCopies);
   // What sells by its base has nothing to compare modifier by modifier.
   const plainBase = byBase.length > 0 && (noLines || searchable === 0);
   if (!isWaystone && !isTablet && !plainBase && !onlyWeakest) {
@@ -2357,6 +2388,22 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     comparison = compareListings(ownLines, copies, !isUnique);
     // Nothing on sale has everything this item has: learn from lesser ones what the missing part is worth.
     if (!isUnique) unlisted = estimateUnlisted(ownLines, copies, true, weightOf);
+    fair = learnFairPrice(ownLines, copies, !isUnique, isUnique ? uniqueWeight : weightOf);
+    const equals = comparison?.listings.filter((l) => l.kind === "as_good").map((l) => l.div) ?? [];
+    if (fair && fair.usualError <= MAX_FAIR_ERROR && equals.length < MIN_USABLE) {
+      const round = (n: number) => Number(Math.min(n, ...equals).toPrecision(2));
+      unlisted = { lowDiv: round(fair.quickDiv), highDiv: round(fair.div), solid: true, stepUp: Math.round(fair.worth[0]!.factor * 10) / 10, learnedFrom: fair.learnedFrom };
+    }
+    if (input.findUnderDiv) {
+      // Dearest first: within a budget the best items sit just below it, not among the cheapest.
+      const loosest = isUnique ? levelCandidates[0]! : (near[1] ?? near[0] ?? levelCandidates.at(-1)!);
+      const report: CompLevelReport = { level: levelCandidates.length + 1, stats: loosest.labels, total: 0, priced: 0, usable: 0 };
+      const { entry = null } = await runLevel(report.level, { ...loosest, params: { ...loosest.params, max_price: `${input.findUnderDiv} div`, sort: "price_desc" } }, report);
+      addCopies(entry);
+      budget = { underDiv: input.findUnderDiv, total: entry?.total ?? null, url: entry?.tradeUrl ?? null, ...(report.retryAfterSec ? { retryAfterSec: report.retryAfterSec } : {}) };
+      comparison = compareListings(ownLines, [...seenCopies.values()], !isUnique);
+      fair = learnFairPrice(ownLines, [...seenCopies.values()], !isUnique, isUnique ? uniqueWeight : weightOf);
+    }
   }
 
   const updateKeyModsForLevel = (chosenLabels: readonly string[], dpsFilters?: { minDps?: number; minPdps?: number; minEdps?: number }) => {
@@ -2670,6 +2717,8 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     ...(nearest ? { nearest } : {}),
     ...(unlisted ? { unlisted } : {}),
     ...(comparison ? { comparison } : {}),
+    ...(fair ? { fair } : {}),
+    ...(budget ? { budget } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),

@@ -8,6 +8,7 @@ import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRea
 import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
 import { bracketByNearestCopies, compareListings, copiedHeaderNumbers, estimateUnlisted } from "./compareListings.js";
+import { learnFairPrice } from "./fairPrice.js";
 import { modifierWorth } from "./pricing.js";
 import { demandWorth } from "../data/modDemand-1.0.js";
 import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
@@ -680,8 +681,8 @@ describe("live-item comp pricing regressions", () => {
     expect(out.comps.usedLevel).toBe(1);
     expect(bodies[1].query.filters.type_filters.filters.category.option).toBe("accessory.ring");
     expect(bodies[1].query.filters.type_filters.filters.ilvl.min).toBe(79);
-    // Must sample the cheapest cluster (id_0..id_9), NOT spread_sample out to id_29
-    expect(fetchedIds.every((id) => Number(id.replace("id_", "")) < 10)).toBe(true);
+    // The price comes from the cheapest cluster (id_0..id_9); the dearer ones read after it only teach what modifiers are worth.
+    expect(fetchedIds.slice(0, 10).every((id) => Number(id.replace("id_", "")) < 10)).toBe(true);
     // 3 bait listings from the same seller are deduplicated down to 1 (total 8 sellers), and Tukey removes the 1-div bait outlier -> Comp 3 is cheapest kept.
     expect(out.comps.count + out.comps.outliersRemoved).toBe(8);
     expect(out.comps.outliersRemoved).toBe(1);
@@ -2130,6 +2131,20 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       // A pair with attack speed in place of the leech asks 500, so this one is not worth much more.
       expect(out.highDiv).toBeLessThanOrEqual(600);
       expect(estimateUnlisted(mine("34% increased Critical Hit Chance"), rivals.slice(0, 6), true, worth)!.highDiv).toBeGreaterThan(out.highDiv);
+    });
+
+    it("learns from the listings which modifier carries the price, and finds the one that asks too little", () => {
+      // Spirit makes these four times dearer, life hardly matters.
+      const amulet = (spirit: number, life: number, div: number) => ({ div, mods: [...(spirit ? [`+${spirit} to Spirit`] : []), `+${life} to maximum Life`, "+3 to Level of all Melee Skills"] });
+      const market = [amulet(50, 100, 41), amulet(50, 80, 39), amulet(48, 120, 40), amulet(50, 110, 43), amulet(0, 100, 10), amulet(0, 120, 11), amulet(0, 90, 9), amulet(0, 110, 10), amulet(50, 105, 15)];
+      const out = learnFairPrice(amulet(50, 100, 0).mods, market, true, () => 1)!;
+      expect(out.worth[0]!.mod).toBe("+50 to Spirit");
+      expect(out.div).toBeGreaterThan(28);
+      expect(out.div).toBeLessThan(45);
+      expect(out.quickDiv).toBeLessThanOrEqual(out.div);
+      expect(out.listings[0]!.listing.div).toBe(15);
+      expect(out.listings[0]!.fairDiv).toBeGreaterThan(28);
+      expect(learnFairPrice(amulet(50, 100, 0).mods, market.slice(0, 5), true, () => 1)).toBeNull();
     });
 
     it("does not let one lone ask set the price, only cap it", () => {

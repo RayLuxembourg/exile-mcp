@@ -25,7 +25,7 @@ const SITE_WINDOW_MS = 10 * 60_000;
 const SITE_BUDGET_TTL_MS = 3 * 60 * 60_000;
 const MIN_SITE_BUDGET = 8;
 /** Seen on 2026-12-25: blocks after 11 to 21 searches in 10 minutes, the early ones right after another block. */
-const USUAL_SITE_BUDGET = 14;
+const USUAL_SITE_BUDGET = 12;
 
 export type RateLimitRuleKind = "Ip" | "Account" | (string & {});
 

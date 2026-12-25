@@ -1,3 +1,4 @@
+import { TOP_BUILD_COUNT, TOP_BUILD_GEAR } from "../data/topBuildGear-1.0.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -165,6 +166,8 @@ export interface OverlayInspectRequest {
   liveComps?: boolean;
   /** What similar listings need not match. */
   ignore?: CompIgnore;
+  /** Also looks for the best similar items within this budget. */
+  findUnderDiv?: number;
   league?: string;
   leagueStage?: LeaguePricingStage;
   buildPath?: string;
@@ -188,6 +191,8 @@ export interface OverlayInspectResponse {
   midcraft: MidCraftResultWithClassifiedMods | null;
   pobCompare: OverlayPobCompareResult | null;
   mapClear: MapClearResult | null;
+  /** How many of the top builds wear this unique. */
+  topBuilds?: { worn: number; of: number };
   exchangeRates?: Pick<ExchangeRates, "chaosPerDivine" | "chaosPerExalted" | "exaltedPerDivine" | "source"> | null;
   aiAdvice?: AiVerdict | null;
   warnings: string[];
@@ -743,6 +748,7 @@ export async function inspectOverlayItem(
         chaos_per_divine: rates?.chaosPerDivine ?? undefined,
         liveComps: true,
         ...(reqBody.ignore ? { ignore: reqBody.ignore } : {}),
+        ...(reqBody.findUnderDiv ? { findUnderDiv: reqBody.findUnderDiv } : {}),
       });
     } catch (err) {
       warnings.push(`Live comps unavailable: ${err instanceof Error ? err.message : String(err)}`);
@@ -797,6 +803,8 @@ export async function inspectOverlayItem(
     }
   }
 
+  const worn = TOP_BUILD_GEAR.find((g) => g.name != null && g.name === item.name)?.worn;
+
   return {
     ok: true,
     inspectedAt: new Date().toISOString(),
@@ -812,6 +820,7 @@ export async function inspectOverlayItem(
     midcraft,
     pobCompare,
     mapClear,
+    ...(worn ? { topBuilds: { worn, of: TOP_BUILD_COUNT } } : {}),
     ...(rates
       ? {
           exchangeRates: {
@@ -1471,6 +1480,7 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
             slot: typeof record.slot === "string" ? record.slot : undefined,
             liveComps: record.liveComps === true,
             ignore: readIgnore(record.ignore),
+            findUnderDiv: typeof record.findUnderDiv === "number" && record.findUnderDiv > 0 ? record.findUnderDiv : undefined,
             league,
             leagueStage:
               record.leagueStage === "day1_3" ||
@@ -1497,6 +1507,11 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
         triggerAutoAiIfEligible(result);
 
         sendJson(req, res, 200, result);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/top-gear") {
+        sendJson(req, res, 200, { ok: true, of: TOP_BUILD_COUNT, gear: TOP_BUILD_GEAR });
         return;
       }
 

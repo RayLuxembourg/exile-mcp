@@ -329,6 +329,8 @@ export interface Trade2LiveSearchParams extends Trade2SearchParams {
 export interface Trade2SearchOptions {
   /** The names were copied from a real item, so a base missing from the bundled data is still searched for. */
   copiedItem?: boolean;
+  /** Also read this many further listings, spread over everything the search found. Reading is cheap next to searching. */
+  readMore?: number;
   defaultLeague?: string;
   userAgent?: string;
   fetchImpl?: typeof fetch;
@@ -1835,7 +1837,11 @@ function selectFallbackBatchIds(allIds: string[], limit: number, stratifiedBudge
 
 /** `count` ids spread evenly from the first result to the last. */
 function spreadBatchIds(allIds: string[], count: number): string[] {
-  const n = Math.min(10, count, allIds.length);
+  return spreadIds(allIds, Math.min(10, count));
+}
+
+function spreadIds(allIds: string[], count: number): string[] {
+  const n = Math.min(count, allIds.length);
   if (n === allIds.length || n < 2) return allIds.slice(0, n);
   return Array.from({ length: n }, (_, i) => allIds[Math.round((i * (allIds.length - 1)) / (n - 1))]!);
 }
@@ -2891,6 +2897,7 @@ export async function searchTrade2(
       fullPayload,
       limit,
       spread: Boolean(params.spread_sample),
+      ...(opts.readMore ? { readMore: opts.readMore } : {}),
       zero_result_recovery: Boolean(recoverZeroResults),
       ...(excludedBases.length > 0 ? { excludeBaseTypes: excludedBases } : {}),
       signedIn,
@@ -3244,19 +3251,12 @@ export async function searchTrade2(
     const batchIds = params.spread_sample
       ? spreadBatchIds(allIds, fetchTargetLimit)
       : selectFallbackBatchIds(allIds, fetchTargetLimit, Boolean(usedFallback?.usedBudgetCeilingSort));
+    const fetchOpts = { ...opts, queryId, fallbackUrl: tradeUrl, anonymous, userAgent, fetchImpl, sleepImpl, nowImpl, maxRetries, maxWaitMs };
     try {
-      items = await fetchTrade2Items(batchIds, {
-        ...opts,
-        queryId,
-        fallbackUrl: tradeUrl,
-        anonymous,
-        userAgent,
-        fetchImpl,
-        sleepImpl,
-        nowImpl,
-        maxRetries,
-        maxWaitMs,
-      });
+      items = await fetchTrade2Items(batchIds, fetchOpts);
+      const rest = opts.readMore ? allIds.filter((id) => !batchIds.includes(id)) : [];
+      // The first batch is enough to go on, so a refusal here costs nothing but detail.
+      if (rest.length > 0) items = [...items, ...(await fetchTrade2Items(spreadIds(rest, opts.readMore!), fetchOpts).catch(() => []))];
     } catch (err) {
       const reason = getFallbackReasonForError(err);
       if (reason) {

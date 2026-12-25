@@ -119,12 +119,46 @@
     .offers .open .arrow { transform: rotate(90deg); }
     .offers .btn.lit { border-color: var(--copper); }
     .offers .detail { padding: 0 0 12px 20px; }
+    .tabs { display: flex; gap: 18px; padding: 0 16px; background: var(--raised); border-bottom: 1px solid var(--line); }
+    .tabs button { min-height: 34px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: 500 15px/1 var(--display); }
+    .tabs button:hover { color: var(--bone); }
+    .tabs button[aria-selected="true"] { color: var(--bone); border-color: var(--copper); }
+    .hud.collapsed .tabs, .in-settings .tabs { display: none; }
+
+    .best { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--good); border-radius: 4px; }
+    .best.fair { border-color: var(--line); }
+    .best .top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .best .figure { font: 500 30px/1.1 var(--display); font-stretch: 88%; font-variant-numeric: tabular-nums; }
+    .best p { margin-top: 5px; }
+    .deal { flex: none; min-width: 74px; text-align: right; font: 500 14px/1.2 var(--display); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .deal.good { color: var(--good); } .deal.high { color: var(--worse); }
+    .fit { display: inline-flex; gap: 3px; align-items: center; flex: 1; min-width: 0; }
+    .fit i { width: 9px; height: 14px; border-radius: 2px; background: var(--good); }
+    .fit i.lower { background: linear-gradient(to top, var(--worse) 55%, var(--line) 55%); }
+    .fit i.missing { background: transparent; border: 1px solid var(--bad); }
+    .fit em { margin-left: 5px; font-style: normal; font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+    .legend .fit { flex: none; gap: 6px; }
+    .budget { display: flex; gap: 6px; align-items: center; margin-top: 12px; }
+    .budget input { width: 84px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); }
+    .worth { list-style: none; margin: 8px 0 0; padding: 0; }
+    .worth li { display: grid; grid-template-columns: 1fr 92px 44px; align-items: center; gap: 10px; padding: 3px 0; }
+    .worth .bar { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--copper) var(--part), var(--raised) var(--part)); }
+    .worth b { text-align: right; font: 500 14px/1.2 var(--display); }
+    .gear { list-style: none; margin: 8px 0 0; padding: 0; }
+    .gear li { border-top: 1px solid var(--line); }
+    .gear button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; text-align: left; }
+    .gear button:hover { background: var(--raised); }
+    .gear small { display: block; color: var(--muted); font-size: 12px; }
+    .gear .worn { flex: none; color: var(--muted); font: 500 14px/1.2 var(--display); }
+
     .match { margin-top: 12px; }
     .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .chips .chip { min-height: 28px; padding: 2px 10px; border: 1px solid var(--good); border-radius: 14px; background: transparent; }
     .chips .chip:hover { background: var(--raised); }
     .chips .chip[aria-pressed="false"] { border-color: var(--line); color: var(--muted); text-decoration: line-through; }
     .chips .chip.mods { border-color: var(--line); }
+    .chips .chip.sort[aria-pressed="false"] { text-decoration: none; }
     .match ul { list-style: none; margin: 8px 0 0; padding: 0; }
     .match li label { display: flex; align-items: center; gap: 9px; min-height: 30px; cursor: pointer; }
     .match li input { accent-color: var(--good); width: 15px; height: 15px; flex: none; }
@@ -240,6 +274,8 @@
     </div>
     <div id="busy" class="busy" role="status" aria-label="Checking prices" hidden></div>
 
+    <div id="tabs" class="tabs" role="tablist" aria-label="What to do with the item"></div>
+
     <div class="scroll" id="scroll">
       <div id="errorBox" class="notice" role="alert" hidden></div>
       <div id="gfnHint" class="hint" hidden>GeForce NOW: press Ctrl+C on the item in game, Shift+Tab, then Ctrl+V here.</div>
@@ -296,9 +332,13 @@
       /** What the player switched off for this item, before searching again. */
       let ignored = { traits: new Set(), lines: new Set() };
       let matchOpen = false;
+      let sortBy = "deal";
+      let budgetText = "";
+      let topGear = null;
       let recipe = null; // { raw, loading, error, result, option }
       let tracker = null;
       let wealth = "";
+      const START = $("view").innerHTML;
       let retryTimer = null;
       let busyTimer = null;
 
@@ -580,6 +620,15 @@
         return `<section class="block"><h2>Listings</h2><ul class="offers">${rows.join("")}</ul></section>`;
       }
 
+      /** What each modifier adds to the price, as this item's own market shows it. */
+      function worthList() {
+        const worth = (data.liveComps?.fair?.worth || []).filter((w) => w.factor >= 1.08).slice(0, 6);
+        if (worth.length < 2) return "";
+        const top = Math.log(worth[0].factor);
+        return `<section class="block"><h2>What makes the price</h2><p class="quiet small">How many times dearer each modifier makes it.</p>
+          <ul class="worth">${worth.map((w) => `<li><span>${esc(w.mod)}</span><span class="bar" style="--part:${Math.round((Math.log(w.factor) / top) * 100)}%"></span><b>x${w.factor >= 10 ? Math.round(w.factor) : w.factor.toFixed(1)}</b></li>`).join("")}</ul></section>`;
+      }
+
       const VERDICT = { bargain: "Looks like a bargain", no_bargain: "No bargain here", nothing_close: "No real match on sale" };
 
       function itemHead() {
@@ -588,6 +637,7 @@
         const facts = [];
         if (item.ilvl && /^Item Level:/m.test(item.raw)) facts.push(`item level ${item.ilvl}`);
         if (item.quality > 0) facts.push(`${item.quality}% quality`);
+        if (data.topBuilds) facts.push(`worn by ${data.topBuilds.worn} of ${data.topBuilds.of} top builds`);
         if (item.fractured) facts.push("fractured");
         if (item.sanctified) facts.push("sanctified");
         else if (item.corrupted) facts.push("corrupted");
@@ -658,9 +708,7 @@
         if (el.dataset.trait) { flip(ignored.traits, el.dataset.trait); back = `[data-trait="${el.dataset.trait}"]`; }
         else if (el.dataset.line) { flip(ignored.lines, data.match.lines[Number(el.dataset.line)]); back = `[data-line="${el.dataset.line}"]`; }
         else { matchOpen = !matchOpen; back = "[data-mods]"; }
-        const top = scroll.scrollTop;
-        priceView();
-        scroll.scrollTop = top;
+        render(true);
         view.querySelector(back)?.focus({ preventScroll: true });
       }
 
@@ -679,6 +727,7 @@
           </section>
           ${matchBox()}
           ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}${cmp.verdict === "bargain" ? `<div class="btnrow">${link(cmp.listings[cmp.closest].url, `Open the ${money(cmp.listings[cmp.closest].div)} listing`, "btn main slim")}</div>` : ""}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${listingRows(cmp)}` : ""}
+          ${worthList()}
           ${modifierList(!cmp)}
           ${extraBlocks()}
           <section class="block"><h2>Done with it?</h2>
@@ -715,13 +764,100 @@
       }
 
       function pick(i, focusPlot) {
-        const n = data?.liveComps?.comparison?.listings?.length || 0;
+        const n = mode === "find" ? MAX_FOUND : data?.liveComps?.comparison?.listings?.length || 0;
         if (i >= n) return;
         picked = i;
-        const top = scroll.scrollTop;
-        priceView();
-        scroll.scrollTop = top;
+        render(true);
         if (focusPlot) view.querySelector('[data-pick][aria-pressed="true"]')?.focus();
+      }
+
+      /* ---------- find view ---------- */
+
+      /** One mark per modifier: full, lower or not there. */
+      function fitMarks(l) {
+        const order = (data.liveComps.fair?.worth || []).map((w) => w.mod);
+        const at = (r) => (order.includes(r.mod) ? order.indexOf(r.mod) : order.length);
+        const marks = [...l.rolls].sort((a, b) => at(a) - at(b)).map((r) => `<i class="${r.state}" title="${esc(`${r.mod}: ${STATE[r.state][1]}`)}"></i>`).join("");
+        return `<span class="fit" role="img" aria-label="${esc(gist(l))}">${marks}${l.extras.length ? `<em>+${l.extras.length} other</em>` : ""}</span>`;
+      }
+
+      /** How far an ask is from what the listing should cost; within the usual error it is simply fair. */
+      function dealOf({ listing, fairDiv, lacksKey }) {
+        if (!fairDiv) return { cls: "", text: "" };
+        if (lacksKey) return { cls: "", text: "lacks key" };
+        const slack = Math.max(1.25, data.liveComps.fair.usualError);
+        const ratio = listing.div / fairDiv;
+        return ratio <= 1 / slack ? { cls: "good", text: `${Math.round((1 - ratio) * 100)}% under` } : ratio >= slack ? { cls: "high", text: ratio > 2 ? `${tidy(ratio)}x over` : `${Math.round((ratio - 1) * 100)}% over` } : { cls: "", text: "fair" };
+      }
+
+      const SORTS = {
+        deal: ["Best deal", (a, b) => Boolean(a.lacksKey) - Boolean(b.lacksKey) || a.listing.div / (a.fairDiv || a.listing.div) - b.listing.div / (b.fairDiv || b.listing.div)],
+        close: ["Most alike", (a, b) => b.listing.matched - a.listing.matched || b.listing.similarity - a.listing.similarity],
+        cheap: ["Cheapest", (a, b) => a.listing.div - b.listing.div],
+      };
+      const MAX_FOUND = 15;
+
+      function found() {
+        const live = data.liveComps;
+        const all = live?.fair?.listings || (live?.comparison?.listings || []).map((listing) => ({ listing, fairDiv: null }));
+        const under = live?.budget?.underDiv;
+        return (under ? all.filter((f) => f.listing.div <= under) : all).slice().sort(SORTS[sortBy][1]).slice(0, MAX_FOUND);
+      }
+
+      function bestBuy(list) {
+        const best = [...list].sort(SORTS.deal[1])[0];
+        if (!best?.fairDiv) return "";
+        if (best.lacksKey) return `<section class="best fair"><b>Nothing here replaces it</b><p class="quiet">Every similar one lacks a modifier that carries the price, such as ${esc(plainMod(best.lacksKey))}.</p></section>`;
+        const deal = dealOf(best), l = best.listing;
+        const days = l.indexed ? Math.floor((Date.now() - Date.parse(l.indexed)) / 86400000) : 0;
+        const wary = l.div < best.fairDiv / 3 ? "So cheap that the seller may not answer." : days >= 3 ? `Listed ${plural(days, "day")} ago, so it may be gone.` : "";
+        if (deal.cls !== "good") return `<section class="best fair"><b>No bargain right now</b><p class="quiet">Everything similar asks about what it is worth.</p></section>`;
+        return `<section class="best"><div class="top"><span class="figure">${esc(money(l.div))}</span><span class="deal good">${deal.text}</span></div>
+          <p>Similar items suggest it is worth about ${esc(money(best.fairDiv))}. ${l.kind === "as_good" ? "It is at least as good as yours." : `Next to yours: ${esc(gist(l))}.`}</p>
+          ${wary ? `<p class="lower">${esc(wary)}</p>` : ""}<div class="btnrow">${link(l.url, "Open this trade", "btn main slim")}</div></section>`;
+      }
+
+      function gearList() {
+        if (!topGear) {
+          topGear = { gear: [] };
+          apiFetch("/api/top-gear").then((r) => r.json()).then((g) => { topGear = g; if (mode === "find") render(true); }).catch(() => {});
+        }
+        if (!topGear.gear?.length) return "";
+        const row = (g, i) => `<li><button type="button" data-gear="${i}"><span>${esc(g.name || g.itemClass)}<small>${esc(g.name ? g.itemClass : [...new Set(g.common.map((c) => c.mod.replace(/^(?:\+?#%? (?:to |increased )?|adds # to # )/, "").replace(/ to attacks$/, "").replace("has # ", "")))].join(", "))}</small></span><span class="worn">${g.worn} of ${topGear.of}</span></button></li>`;
+        const rows = topGear.gear.map((g, i) => [g, i]);
+        return `<details class="block" ${data ? "" : "open"}><summary>What top damage builds wear</summary><p class="quiet small">Pick one to see its price and the best deals on it.</p>
+          <ul class="gear">${rows.filter(([g]) => !g.name).map(([g, i]) => row(g, i)).join("")}${rows.filter(([g]) => g.name).map(([g, i]) => row(g, i)).join("")}</ul></details>`;
+      }
+
+      function findView() {
+        if (!data) {
+          view.innerHTML = `<div class="item"><h1>Find an item to buy</h1><p class="quiet">Copy an item in the game with <kbd>Ctrl+C</kbd>, or start from the list below.</p></div>${gearList()}`;
+          return;
+        }
+        const live = data.liveComps, list = found(), b = live?.budget;
+        const p = describePrice(live, data.price || {});
+        const none = !live ? "Live prices are off." : p.retrySec ? "" : live.known && !live.comparison ? "Every one of these is the same, so just buy the cheapest on the trade site." : b ? `Nothing similar asks ${money(b.underDiv)} or less.` : "Nothing similar is on sale.";
+        const rows = list.map((f, i) => {
+          const l = f.listing, d = dealOf(f), open = i === picked;
+          return `<li class="${l.kind}${open ? " open" : ""}"><div class="offer"><button type="button" data-row="${i}" aria-expanded="${open}"><span class="arrow" aria-hidden="true"></span><b>${esc(money(l.div))}</b>${fitMarks(l)}<span class="deal ${d.cls}">${esc(d.text)}</span></button>${link(l.url, "Open trade", `btn slim${open ? " lit" : ""}`)}</div>
+            ${open ? `<div class="detail">${f.fairDiv ? `<p class="small quiet">Worth about ${esc(money(f.fairDiv))}, going by the others.${f.lacksKey ? ` Lacks ${esc(plainMod(f.lacksKey))}, which carries the price.` : ""}</p>` : ""}${compareTable({}, l)}</div>` : ""}</li>`;
+        });
+        view.innerHTML = `${itemHead()}
+          <form class="budget" id="budgetForm"><label for="budgetInput">Up to</label><input id="budgetInput" inputmode="decimal" placeholder="any" value="${esc(budgetText)}" /><span>div</span><button class="btn slim">Search</button></form>
+          ${matchBox()}
+          ${p.retrySec || b?.retryAfterSec ? `<p class="lower" id="priceRetry" style="margin-top:12px"></p>` : ""}
+          ${list.length ? `${bestBuy(list)}
+            <section class="block"><div class="chips"><span class="quiet">Sort by</span>${Object.entries(SORTS).map(([id, [label]]) => `<button type="button" class="chip sort" data-sort="${id}" aria-pressed="${id === sortBy}">${label}</button>`).join("")}</div>
+            <div class="legend"><span class="fit"><i></i>as good or better</span><span class="fit"><i class="lower"></i>lower</span><span class="fit"><i class="missing"></i>not there</span><span>most valuable first</span></div>
+            <ul class="offers">${rows.join("")}</ul></section>` : none ? `<p class="hint" style="margin-top:14px">${esc(none)}</p>` : ""}
+          ${gearList()}`;
+        scheduleRetry(p.retrySec || (b?.retryAfterSec ? b.retryAfterSec + 1 : 0));
+        $("budgetForm").onsubmit = (e) => {
+          e.preventDefault();
+          budgetText = $("budgetInput").value.trim().replace(",", ".");
+          if (budgetText && !(Number(budgetText) > 0)) return showError("Write the budget as a number, like 20.");
+          inspectRawText(data.item.raw, true, ignoreBody());
+        };
       }
 
       /* ---------- craft view ---------- */
@@ -841,28 +977,42 @@
       function renderDock() {
         const trade = (data?.liveComps || data?.price)?.tradeSearchUrl;
         const craft = canCraft();
-        show(dock, Boolean(data && (craft || trade)));
-        dock.innerHTML = mode === "craft"
-          ? `<button id="backBtn" class="btn" type="button">Back to the price</button>`
-          : `${craft ? `<button id="craftBtn" class="btn main" type="button">How to craft this</button>` : ""}${link(trade, "Open trade site", "btn")}`;
+        const url = (mode === "find" && data?.liveComps?.budget?.url) || trade;
+        show(dock, Boolean(data && mode !== "craft" && (craft || trade)));
+        dock.innerHTML = `${craft && mode === "price" ? `<button id="craftBtn" class="btn main" type="button">How to craft this</button>` : ""}${link(url, "Open trade site", "btn")}`;
         if ($("craftBtn")) $("craftBtn").onclick = openCraft;
-        if ($("backBtn")) $("backBtn").onclick = () => { mode = "price"; render(); };
       }
-      function render() {
-        if (!data) return;
-        if (mode === "craft") craftView(); else priceView();
+      const TABS = { price: "Price", find: "Find one to buy", craft: "Craft" };
+      function renderTabs() {
+        const on = Object.keys(TABS).filter((t) => t !== "craft" || (data && canCraft()));
+        $("tabs").innerHTML = on.map((t) => `<button type="button" role="tab" data-tab="${t}" aria-selected="${t === mode}">${TABS[t]}</button>`).join("");
+      }
+      function openTab(tab) {
+        if (tab === mode) return;
+        picked = tab === "price" ? data?.liveComps?.comparison?.closest || 0 : -1;
+        if (tab === "craft") return openCraft();
+        mode = tab;
+        render();
+      }
+      function render(keepPlace) {
+        const top = keepPlace ? scroll.scrollTop : 0;
+        renderTabs();
+        if (mode === "find") findView();
+        else if (!data) view.innerHTML = START;
+        else if (mode === "craft") craftView();
+        else priceView();
         renderDock();
-        scroll.scrollTop = 0;
+        scroll.scrollTop = top;
       }
       function renderInspection(next) {
         showError("");
         setBusy(false);
         if (!next?.item) return;
         if (!gfnMode) openSettings(false);
-        if (next.item.raw !== data?.item?.raw) { mode = "price"; matchOpen = false; }
+        if (next.item.raw !== data?.item?.raw) { if (mode === "craft") mode = "price"; matchOpen = false; budgetText = ""; }
         data = next;
         ignored = { traits: new Set(next.match?.ignored.traits), lines: new Set(next.match?.ignored.lines) };
-        picked = next.liveComps?.comparison?.closest || 0;
+        picked = mode === "find" ? -1 : next.liveComps?.comparison?.closest || 0;
         render();
       }
 
@@ -889,7 +1039,7 @@
         setBusy(true);
         try {
           const targets = targetsInput.value.split(",").map((s) => s.trim()).filter(Boolean);
-          renderInspection(await post("/api/inspect", { rawText, targets, liveComps: Boolean(live), ignore, broadcast: false, source: "manual" }));
+          renderInspection(await post("/api/inspect", { rawText, targets, liveComps: Boolean(live), ignore, ...(ignore && Number(budgetText) > 0 ? { findUnderDiv: Number(budgetText) } : {}), broadcast: false, source: "manual" }));
           if (!gfnMode) openSettings(false);
         } catch (err) {
           setBusy(false);
@@ -982,9 +1132,11 @@
       if (desktop()) onDesktop();
 
       view.addEventListener("click", (ev) => {
-        const el = ev.target.closest("[data-pick],[data-row],[data-option],[data-trait],[data-line],[data-mods],[data-research]");
+        const el = ev.target.closest("[data-pick],[data-row],[data-option],[data-trait],[data-line],[data-mods],[data-research],[data-sort],[data-gear]");
         if (!el) return;
-        if ("research" in el.dataset) inspectRawText(data.item.raw, true, ignoreBody());
+        if (el.dataset.sort) { sortBy = el.dataset.sort; picked = -1; render(true); view.querySelector(`[data-sort="${sortBy}"]`)?.focus({ preventScroll: true }); }
+        else if (el.dataset.gear) inspectRawText(topGear.gear[Number(el.dataset.gear)].text, true);
+        else if ("research" in el.dataset) inspectRawText(data.item.raw, true, ignoreBody());
         else if (el.dataset.trait || el.dataset.line || "mods" in el.dataset) toggleMatch(el);
         else if (el.dataset.pick) {
           pick(Number(el.dataset.pick), true);
@@ -998,6 +1150,12 @@
           craftView();
           view.querySelector(`[data-option="${recipe.option}"]`)?.focus();
         }
+      });
+      $("tabs").addEventListener("click", (ev) => {
+        const tab = ev.target.closest("[data-tab]")?.dataset.tab;
+        if (!tab) return;
+        openTab(tab);
+        $("tabs").querySelector(`[data-tab="${tab}"]`)?.focus();
       });
       view.addEventListener("keydown", (ev) => {
         if (!ev.target.dataset?.pick) return;
@@ -1042,6 +1200,7 @@
         on("stash", renderStash);
       }
 
+      renderTabs();
       refreshStatus();
       connectSse();
     })();

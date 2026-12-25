@@ -375,14 +375,14 @@ describe("trade/search live Trade2 search execution", () => {
     for (let i = 0; i < 15; i++) recordPolicyHit(POLICY_TRADE_SEARCH, t0 + i * 20_000, null);
     const blockedAt = t0 + 300_000;
     learnSiteBudget(blockedAt, null);
-    expect(getPolicyRateStateSnapshot(POLICY_TRADE_SEARCH)?.siteBudget?.max).toBe(13);
-    // 13 searches are left in the window until the third one ages out.
-    expect(estimateWaitMs(POLICY_TRADE_SEARCH, blockedAt).waitMs).toBe(t0 + 2 * 20_000 + 600_000 - blockedAt);
+    expect(getPolicyRateStateSnapshot(POLICY_TRADE_SEARCH)?.siteBudget?.max).toBe(12);
+    // 12 searches are left in the window until the fourth one ages out.
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, blockedAt).waitMs).toBe(t0 + 3 * 20_000 + 600_000 - blockedAt);
     expect(estimateWaitMs(POLICY_TRADE_SEARCH, t0 + 14 * 20_000 + 600_001).waitMs).toBe(0);
-    // Hours later the learned number is dropped for the usual 14.
+    // Hours later the learned number is dropped for the usual 12.
     const later = t0 + 4 * 60 * 60_000;
-    for (let i = 0; i < 14; i++) recordPolicyHit(POLICY_TRADE_SEARCH, later + i * 20_000, null);
-    expect(estimateWaitMs(POLICY_TRADE_SEARCH, later + 12 * 20_000).waitMs).toBe(0);
+    for (let i = 0; i < 12; i++) recordPolicyHit(POLICY_TRADE_SEARCH, later + i * 20_000, null);
+    expect(estimateWaitMs(POLICY_TRADE_SEARCH, later + 10 * 20_000).waitMs).toBe(0);
     expect(estimateWaitMs(POLICY_TRADE_SEARCH, later + 280_000).waitMs).toBe(320_000);
   });
 
