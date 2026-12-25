@@ -27,6 +27,7 @@ import {
   Trade2UnresolvedStatsError,
   clampTrade2MaxWaitMs,
 } from "./search.js";
+import { getPolicyRateStateSnapshot, POLICY_TRADE_EXCHANGE, POLICY_TRADE_FETCH, POLICY_TRADE_SEARCH } from "./rateLimiter.js";
 import { buildTrade2SearchUrl, clearTrade2AllocateStatsRegistry, resolveTrade2Sort, resolveTrade2StatId } from "./url.js";
 
 afterEach(() => {
@@ -363,6 +364,10 @@ describe("trade/search live Trade2 search execution", () => {
       ),
     ).rejects.toThrow(/rate limit exceeded.*120s/i);
     expect(hugeSlept).toEqual([]);
+
+    // No x-rate-limit header means the whole site blocks this IP: every endpoint waits.
+    const blockedUntil = [POLICY_TRADE_SEARCH, POLICY_TRADE_FETCH, POLICY_TRADE_EXCHANGE].map((p) => getPolicyRateStateSnapshot(p)?.blockedUntilMs ?? 0);
+    expect(Math.min(...blockedUntil)).toBeGreaterThan(Date.now() + 100_000);
   });
 
   it("retries transient HTTP 502/504 gateway failures and still surfaces a persistent 502", async () => {

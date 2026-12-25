@@ -31,6 +31,48 @@ afterEach(() => {
   delete process.env.EXILE_MCP_POESESSID;
 });
 
+const makeSimpleFetch = (
+  searchBodies: any[],
+  onSearch: (body: any, idx: number) => { total: number; listings: Array<{ amount: number; currency: string }> },
+): typeof fetch => {
+  const listingsByQid = new Map<string, Array<{ amount: number; currency: string }>>();
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/trade2/search/")) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const idx = searchBodies.length;
+      searchBodies.push(body);
+      const res = onSearch(body, idx);
+      const qid = `QACC_${idx}`;
+      listingsByQid.set(qid, res.listings);
+      return new Response(
+        JSON.stringify({ id: qid, total: res.total, result: res.listings.map((_, k) => `${qid}_${k}`) }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/api/trade2/fetch/")) {
+      const rawIds = url.split("/fetch/")[1]!.split("?")[0]!.split(",");
+      const qid = rawIds[0]!.split("_").slice(0, 2).join("_");
+      const listings = listingsByQid.get(qid) ?? [];
+      return new Response(
+        JSON.stringify({
+          result: rawIds.map((id) => {
+            const k = Number(id.split("_").pop());
+            const price = listings[k]!;
+            return {
+              id,
+              listing: { price: { amount: price.amount, currency: price.currency, type: "~price" }, indexed: "2026-01-01T00:00:00Z", account: { name: `acc_${k}` } },
+              item: { name: "Mock Comp", typeLine: "Mock Base", ilvl: 82, properties: [], explicitMods: [] },
+            };
+          }),
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+};
+
 describe("Gold Ring regression (Morbid Coil)", () => {
   it("parses implicit, desecrated and crafted mods into the right buckets", () => {
     const item = parsePoe2Item(RING);
@@ -1831,48 +1873,6 @@ describe("PoE 2 1.0.0c live item comp pricing accuracy regressions", () => {
     "Monsters have 15% increased Ailment Threshold",
   ].join("\n");
 
-  const makeSimpleFetch = (
-    searchBodies: any[],
-    onSearch: (body: any, idx: number) => { total: number; listings: Array<{ amount: number; currency: string }> },
-  ): typeof fetch => {
-    const listingsByQid = new Map<string, Array<{ amount: number; currency: string }>>();
-    return (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes("/api/trade2/search/")) {
-        const body = JSON.parse(String(init?.body ?? "{}"));
-        const idx = searchBodies.length;
-        searchBodies.push(body);
-        const res = onSearch(body, idx);
-        const qid = `QACC_${idx}`;
-        listingsByQid.set(qid, res.listings);
-        return new Response(
-          JSON.stringify({ id: qid, total: res.total, result: res.listings.map((_, k) => `${qid}_${k}`) }),
-          { status: 200 },
-        );
-      }
-      if (url.includes("/api/trade2/fetch/")) {
-        const rawIds = url.split("/fetch/")[1]!.split("?")[0]!.split(",");
-        const qid = rawIds[0]!.split("_").slice(0, 2).join("_");
-        const listings = listingsByQid.get(qid) ?? [];
-        return new Response(
-          JSON.stringify({
-            result: rawIds.map((id) => {
-              const k = Number(id.split("_").pop());
-              const price = listings[k]!;
-              return {
-                id,
-                listing: { price: { amount: price.amount, currency: price.currency, type: "~price" }, indexed: "2026-01-01T00:00:00Z", account: { name: `acc_${k}` } },
-                item: { name: "Mock Comp", typeLine: "Mock Base", ilvl: 82, properties: [], explicitMods: [] },
-              };
-            }),
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response("not found", { status: 404 });
-    }) as typeof fetch;
-  };
-
   it("Havoc Slicer (815 pDPS 2H Greatsword) uses rune_sockets and avoids double-constraining local phys/AS mods alongside min_pdps", async () => {
     const bodies: any[] = [];
     const out = await priceItemWithComps({
@@ -2061,6 +2061,150 @@ describe("unique key stats from real listings (2026-12-25)", () => {
 
   it("returns null when listings carry no mod text", () => {
     expect(pickUniqueKeyStats([mod("+17% to Critical Damage Bonus", 17)], [[], [], [], []])).toBeNull();
+  });
+});
+
+describe("items that once had no price or a wrong one (2026-12-25)", () => {
+  const ITEMS = {
+    agnar: `Rarity: Unique
+Agnar
+Runemastered Vampiric Longsword
+--------
+Quality: +20% (augmented)
+Cold Damage: 91-152
+Critical Hit Chance: 14.79% (augmented)
+Attacks per Second: 1.25
+--------
+Requires: Level 65, 94 Str, 52 Dex
+--------
+Sockets: S S
+--------
+Item Level: 80
+--------
+Gain 5% of Damage as Extra Damage of all Elements (rune)
+Gain 13% of Damage as Extra Chaos Damage (rune)
+Bonded: Gain 8% of Damage as Extra Physical Damage (rune)
+Bonded: 8% chance to gain an additional random Charge when you gain a Charge (rune)
+--------
+Leeches 9.17% of Physical Damage as Life (implicit)
+--------
+Grants Skill: Level 18 Fangs of Agnar
+--------
+Hits with this Weapon have 4 to 7 Added Cold Damage per Player Level
++7.29% to Critical Hit Chance
++17% to Critical Damage Bonus
+Hits with this Weapon Penetrate 50% Cold Resistance against Frozen Enemies
+53% increased Immobilisation Buildup
+Life Leech recovers based on your Cold damage as well as Physical damage
+--------
+Corrupted`,
+    gloves: `Rarity: Rare
+Brimstone Paw
+Secured Wraps
+--------
+Quality: +20% (augmented)
+Evasion Rating: 113 (augmented)
+Energy Shield: 35 (augmented)
+--------
+Requires: Level 80, 55 Dex, 55 Int
+--------
+Sockets: S
+--------
+Item Level: 83
+--------
+Adds 21 to 37 Cold damage to Attacks (fractured)
+Adds 3 to 57 Lightning damage to Attacks (fractured)
+Leech 8.01% of Physical Attack Damage as Mana (fractured)
++2 to Level of all Melee Skills
+Adds 20 to 34 Fire damage to Attacks (desecrated)
+29% increased Critical Damage Bonus (crafted)`,
+    morior: `Rarity: Unique
+Morior Invictus
+Grand Regalia
+--------
+Quality: +21% (augmented)
+Armour: 1255 (augmented)
+Evasion Rating: 1138 (augmented)
+Energy Shield: 345 (augmented)
+--------
+Requires: Level 65, 41 Str, 41 Dex, 41 Int
+--------
+Sockets: S S S S
+--------
+Item Level: 84
+--------
++16% to Chaos Resistance (enchant)
+--------
+80% increased Armour, Evasion and Energy Shield (rune)
+Bonded: +80 to maximum Life (rune)
+Bonded: +80 to maximum Mana (rune)
+--------
+390% increased Armour, Evasion and Energy Shield
++14 to Spirit per Socket filled
++11% to Chaos Resistance per Socket filled
++10% to all Elemental Resistances per Socket filled
+--------
+Corrupted`,
+    boots: `Rarity: Rare
+Dire Urge
+Quickslip Shoes
+--------
+Quality: +20% (augmented)
+Evasion Rating: 306 (augmented)
+Energy Shield: 93 (augmented)
+--------
+Requires: Level 75, 56 Dex, 56 Int
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+5% increased Movement Speed (rune)
+Bonded: 10% increased Cooldown Recovery Rate (rune)
+--------
++36% to Lightning Resistance (fractured)
+35% increased Movement Speed
+90% increased Evasion and Energy Shield
++43% to Fire Resistance
++195 to Stun Threshold`,
+  };
+  const quiet = async (item_text: string) => {
+    clearCompPriceCache();
+    clearTrade2SearchCache();
+    resetTrade2RateLimitState();
+    const bodies: any[] = [];
+    let clock = 1_900_000_000_000;
+    const out = await priceItemWithComps({
+      item_text,
+      liveComps: true,
+      divine_in_exalted: 311,
+      chaos_per_divine: 24.7,
+      trade: { ...trade(makeSimpleFetch(bodies, () => ({ total: 0, listings: [] }))), nowImpl: () => (clock += 15_000) },
+    });
+    return { out, bodies, json: bodies.map((b) => JSON.stringify(b)) };
+  };
+
+  it.each(Object.entries(ITEMS))("%s: searches by its own stats and never invents a price", async (_name, text) => {
+    const { out, bodies } = await quiet(text);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(out.estimatedMinDiv).toBeNull();
+    expect(out.emptyReason).toBe("zero_listings");
+  });
+
+  it("does not relax +2 skill levels to +1", async () => {
+    const { out, json } = await quiet(ITEMS.gloves);
+    const id = out.keyMods.find((k) => /Melee Skills/.test(k.label));
+    expect(id).toBeDefined();
+    const mins = json.flatMap((j) => JSON.parse(j).query.stats.flatMap((g: any) => g.filters)).filter((f: any) => f.value?.min === 1);
+    expect(mins).toEqual([]);
+  });
+
+  it("leaves rune lines and granted skills out of the searched stats", async () => {
+    const agnar = await quiet(ITEMS.agnar);
+    expect(agnar.out.keyMods.filter((k) => k.included).map((k) => k.label).join()).not.toMatch(/Bonded/);
+    expect(agnar.out.keyMods.find((k) => /Grants Skill/.test(k.label))?.omittedReason ?? "fluff_mod").toBe("fluff_mod");
+    const boots = await quiet(ITEMS.boots);
+    expect(boots.out.keyMods.filter((k) => k.included).map((k) => k.label).join()).not.toMatch(/Bonded|Cooldown Recovery/);
   });
 });
 

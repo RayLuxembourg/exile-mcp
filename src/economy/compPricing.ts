@@ -679,7 +679,7 @@ export function buildCompStats(
         omitted.push({ label: l, included: false, omittedReason: "covered_by_pseudo", ...(isFractured ? { fractured: true } : {}), ...(isDesecrated ? { desecrated: true } : {}) });
         return false;
       }
-      if (!domainHints?.keepFluff && FLUFF_MOD_RE.test(l)) {
+      if (/^Grants Skill:/i.test(l) || (!domainHints?.keepFluff && FLUFF_MOD_RE.test(l))) {
         omitted.push({ label: l, included: false, omittedReason: "fluff_mod", ...(isFractured ? { fractured: true } : {}), ...(isDesecrated ? { desecrated: true } : {}) });
         return false;
       }
@@ -1111,7 +1111,7 @@ export function pickUniqueKeyStats(
   const variants: CompStat[] = [];
   const premium: Array<{ stat: CompStat; gain: number }> = [];
   for (const stat of mods) {
-    if (/\((?:implicit|enchant)\)|^Grants Skill:/i.test(stat.label)) continue;
+    if (/\((?:implicit|enchant)\)/i.test(stat.label)) continue;
     const mine = parse(stat.label);
     const values = parsed.map((c) => c.get(mine.template)).filter((v): v is number => v !== undefined);
     if (values.length < copies.length * PREMIUM_ROLL_SHARE) {
