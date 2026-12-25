@@ -516,7 +516,8 @@
       function modifierList(open) {
         const mods = data.slots?.classifiedMods || [];
         if (!mods.length) return "";
-        const tag = (m) => [m.tier != null ? `tier ${m.tier}` : "", m.side || "", m.fractured ? "fractured" : "", m.desecrated ? "desecrated" : ""].filter(Boolean).join(" ");
+        // Without a tier the side is a guess, so it is left out.
+        const tag = (m) => [m.tier != null ? `tier ${m.tier} ${m.side || ""}`.trim() : "", m.fractured ? "fractured" : "", m.desecrated ? "desecrated" : ""].filter(Boolean).join(" ");
         return `<details class="block" ${open ? "open" : ""}><summary>${mods.some((m) => m.tier != null) ? "Modifier tiers" : "Modifiers"}</summary><ul class="lines">${mods.map((m) => `<li><span>${esc(m.line)}</span><span>${esc(tag(m))}</span></li>`).join("")}</ul></details>`;
       }
 
