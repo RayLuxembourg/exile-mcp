@@ -272,7 +272,7 @@
         const t = tracker || {};
         const parts = [];
         if (t.currentZone) parts.push(`<b>${esc(t.currentZone)}</b>${typeof t.areaLevel === "number" ? `, area level ${t.areaLevel}` : ""}`);
-        else parts.push(gfnMode ? "GeForce NOW" : t.found ? "In game" : "Game log not found");
+        else parts.push(gfnMode ? "GeForce NOW" : t.found ? "Waiting for the game" : "Game log not found");
         if (typeof t.mapTimerSec === "number") parts.push(`${Math.floor(t.mapTimerSec / 60)}:${String(Math.floor(t.mapTimerSec % 60)).padStart(2, "0")} in map`);
         if (t.deaths > 0) parts.push(plural(t.deaths, "death"));
         if (wealth) parts.push(esc(wealth));
