@@ -24,8 +24,8 @@ const SITE_WINDOW_MS = 10 * 60_000;
 /** Other traffic on this IP (the trade site in a browser) makes a learned budget too strict, so it does not last long. */
 const SITE_BUDGET_TTL_MS = 3 * 60 * 60_000;
 const MIN_SITE_BUDGET = 8;
-/** Measured 2026-12-25: 17 searches in 10 minutes went through, the block came at 21. */
-const USUAL_SITE_BUDGET = 18;
+/** Seen on 2026-12-25: blocks after 11 to 21 searches in 10 minutes, the early ones right after another block. */
+const USUAL_SITE_BUDGET = 14;
 
 export type RateLimitRuleKind = "Ip" | "Account" | (string & {});
 

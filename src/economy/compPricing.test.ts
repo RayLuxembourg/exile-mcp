@@ -129,11 +129,11 @@ describe("Gold Ring regression (Morbid Coil)", () => {
     }) as typeof fetch;
     const out = await priceItemWithComps({ item_text: RING, liveComps: true, trade: trade(f) });
     expect(out.pricingMethod).toBe("live_comps");
-    expect(out.comps.usedLevel).toBe(1);
-    const minOf = (b: any) => b.query.stats.flatMap((g: any) => g.filters).find((x: any) => x.id === "pseudo.pseudo_total_elemental_resistance").value.min;
-    expect(minOf(bodies[0])).toBeGreaterThan(minOf(bodies[1]));
-    // The second search asks for the most valuable modifier plus about half of the others.
-    expect(bodies[1].query.stats.some((g: any) => g.type === "count" && g.filters.length > g.value.min)).toBe(true);
+    expect(out.comps.usedLevel).toBe(2);
+    // A full rare starts with one modifier missing, which finds equal ones too, then allows two.
+    const missing = (b: any) => b.query.stats.filter((g: any) => g.type === "count").map((g: any) => g.filters.length - g.value.min);
+    expect(missing(bodies[0])).toContain(1);
+    expect(missing(bodies[1])).toContain(2);
   });
 
   it("returns no_live_comps with null ranges, compSearchUrl, and emptyReason when comps are zero (default strict mode)", async () => {
@@ -2155,17 +2155,15 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       const text = ["Item Class: Gloves", "Rarity: Rare", "Brimstone Paw", "Secured Wraps", "--------", "Item Level: 83", "--------", ...mine(LEECH)].join("\n");
       await priceItemWithComps({ item_text: text, liveComps: true, trade: trade(f) });
       const wanted = (b: any, type: string) => b.query.stats.filter((g: any) => g.type === type);
-      const size = (b: any) => wanted(b, "and").flatMap((g: any) => g.filters).length;
-      expect(size(bodies[0])).toBe(6);
       const melee = "explicit.stat_9187492";
-      expect(JSON.stringify(wanted(bodies[1], "and"))).toContain(melee);
+      expect(JSON.stringify(wanted(bodies[0], "and"))).toContain(melee);
       const anyOf = (b: any, min: number, of: number) => wanted(b, "count").some((g: any) => g.value.min === min && g.filters.length === of);
-      expect(anyOf(bodies[1], 4, 5)).toBe(true);
-      expect(anyOf(bodies[2], 3, 5)).toBe(true);
+      expect(anyOf(bodies[0], 4, 5)).toBe(true);
+      expect(anyOf(bodies[1], 3, 5)).toBe(true);
       // The leech is given up altogether before a second modifier that carries the price.
-      expect(anyOf(bodies[3], 3, 4)).toBe(true);
-      expect(JSON.stringify(wanted(bodies[3], "and"))).toContain(melee);
-      expect(bodies).toHaveLength(4);
+      expect(anyOf(bodies[2], 3, 4)).toBe(true);
+      expect(JSON.stringify(wanted(bodies[2], "and"))).toContain(melee);
+      expect(bodies).toHaveLength(3);
     });
 
     it.each([

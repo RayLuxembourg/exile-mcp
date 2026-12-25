@@ -2109,7 +2109,10 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
   // Reports are recorded in candidate order so `levels` stays deterministic under parallel waves.
   const queue: Array<{ i: number; candidate: CompLevelCandidate; report: CompLevelReport }> = [];
   const seen = new Set<string>();
+  // Nobody lists the same full rare twice, and the first near search finds an equal one too: save the exact search.
+  const skipExact = near.length > 0 && searchable >= FULL_ITEM_MODS;
   for (const [i, candidate] of levelCandidates.entries()) {
+    if (i === 0 && skipExact) continue;
     const key = JSON.stringify(candidate.params);
     if (seen.has(key)) continue;
     seen.add(key);
