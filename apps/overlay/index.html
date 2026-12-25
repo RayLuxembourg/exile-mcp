@@ -726,7 +726,8 @@
             ${p.turnOn ? `<div class="btnrow"><button id="turnOnLive" class="btn slim" type="button">Turn on live prices</button></div>` : ""}
           </section>
           ${matchBox()}
-          ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}${cmp.verdict === "bargain" ? `<div class="btnrow">${link(cmp.listings[cmp.closest].url, `Open the ${money(cmp.listings[cmp.closest].div)} listing`, "btn main slim")}</div>` : ""}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${listingRows(cmp)}` : ""}
+          ${dealVerdict() || (cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}${cmp.verdict === "bargain" ? `<div class="btnrow">${link(cmp.listings[cmp.closest].url, `Open the ${money(cmp.listings[cmp.closest].div)} listing`, "btn main slim")}</div>` : ""}</div>` : "")}
+          ${cmp ? `${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${listingRows(cmp)}` : ""}
           ${worthList()}
           ${modifierList(!cmp)}
           ${extraBlocks()}
@@ -815,6 +816,13 @@
         return `<section class="best"><div class="top"><span class="figure">${esc(money(l.div))}</span><span class="deal good">${deal.text}</span></div>
           <p>Similar items suggest it is worth about ${esc(money(best.fairDiv))}. ${l.kind === "as_good" ? "It is at least as good as yours." : `Next to yours: ${esc(gist(l))}.`}</p>
           ${wary ? `<p class="lower">${esc(wary)}</p>` : ""}<div class="btnrow">${link(l.url, "Open this trade", "btn main slim")}</div></section>`;
+      }
+
+      /** The price view points at a bargain on something this close, so both views say the same. */
+      function dealVerdict() {
+        const best = data.liveComps?.fair?.listings[0];
+        if (!best || best.lacksKey || best.listing.kind === "different" || dealOf(best).cls !== "good") return "";
+        return `<div class="verdict bargain"><b>Looks like a bargain</b>One at ${esc(money(best.listing.div))} should cost about ${esc(money(best.fairDiv))}${best.listing.kind === "as_good" ? " and is at least as good as yours" : ` (${esc(gist(best.listing))})`}.<div class="btnrow">${link(best.listing.url, `Open the ${money(best.listing.div)} listing`, "btn main slim")}</div></div>`;
       }
 
       function gearList() {

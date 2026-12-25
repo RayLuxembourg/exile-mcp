@@ -329,7 +329,9 @@ export function compareListings(
     .sort((a, b) => a.div - b.div);
 
   // A missing modifier matters more than a few lower rolls, so the count decides first.
-  const nearest = [...shown].sort((a, b) => b.matched - a.matched || b.similarity - a.similarity)[0]!;
+  // Of two that are about as close, the cheaper one is what a buyer takes.
+  const step = (l: ComparedListing) => Math.round(l.similarity * 20);
+  const nearest = [...shown].sort((a, b) => b.matched - a.matched || step(b) - step(a) || a.div - b.div)[0]!;
   const closest = shown.indexOf(nearest);
 
   const asGood = listings.filter((l) => l.kind === "as_good");

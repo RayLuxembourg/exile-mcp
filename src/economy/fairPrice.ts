@@ -191,7 +191,8 @@ export function learnFairPrice(
     listings: listings
       .map((listing, i): FairListing => {
         const lacks = keys.find((k) => listing.rolls[k]!.share < KEY_ROLL);
-        return { listing, fairDiv: Math.exp(guesses[i]!), ...(lacks != null ? { lacksKey: mods[lacks]! } : {}) };
+        // The lower of the two guesses, with and without its own ask, so that a bargain is never overstated.
+        return { listing, fairDiv: Math.exp(Math.min(guesses[i]!, nudge(fit, xs[i]!, xs, ys, i))), ...(lacks != null ? { lacksKey: mods[lacks]! } : {}) };
       })
       .filter((l) => l.listing.similarity >= MIN_SIMILAR)
       .sort((a, b) => Number(a.lacksKey != null) - Number(b.lacksKey != null) || a.listing.div / a.fairDiv - b.listing.div / b.fairDiv),
