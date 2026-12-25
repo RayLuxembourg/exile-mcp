@@ -246,6 +246,67 @@ export function bracketByNearestCopies(lines: readonly string[], copies: readonl
   return { sellAboveDiv, sellBelowDiv, cheapestBetterDiv: better.length > 0 ? Math.min(...better) : null, worseCount: nearestWorse.length, betterCount: better.length };
 }
 
+export interface UnlistedEstimate {
+  lowDiv: number;
+  highDiv: number;
+  /** False when even the closest listings miss a lot of the item, so the price is a long guess. */
+  solid: boolean;
+  /** How many times dearer one more good modifier makes an item like this. */
+  stepUp: number;
+  /** How many listings it was learned from. */
+  learnedFrom: number;
+}
+
+/** One more good modifier: never cheaper, and a few odd asks must not blow the estimate up. */
+const STEP_UP = { min: 1.25, usual: 1.6, max: 4 };
+const MIN_LEARN_LISTINGS = 3;
+/** Two listings say something about a modifier's worth only when their value differs this much. */
+const MIN_VALUE_GAP = 0.08;
+const PRICED_FROM = 8;
+/** Modifiers worth at least this much of the best one are the core of an item: the last ones to give up. */
+export const CORE_SHARE = 0.4;
+
+/**
+ * Prices an item nobody sells. Each listing has a value next to the item's: what it shares with the item, plus what it
+ * has instead (attack speed in place of mana leech makes it better). How the asks rise with that value gives the price.
+ */
+export function estimateUnlisted(
+  lines: readonly string[],
+  copies: readonly Copy[],
+  sumResistances: boolean,
+  /** What a modifier is worth next to others; 0 for lines that do not matter. */
+  weightOf: (mod: string) => number,
+): UnlistedEstimate | null {
+  const listings = measure(lines, copies, sumResistances);
+  const weights = (listings[0]?.rolls ?? []).map((r) => weightOf(r.mod));
+  const worth = weights.reduce((a, b) => a + b, 0);
+  if (worth <= 0 || listings.length < MIN_LEARN_LISTINGS || listings.some((l) => l.kind === "as_good")) return null;
+  const points = listings
+    .filter((l) => l.div > 0)
+    .map((l) => ({ l, share: (l.rolls.reduce((sum, r, i) => sum + r.share * weights[i]!, 0) + l.extras.reduce((sum, e) => sum + weightOf(e), 0)) / worth, price: Math.log(l.div) }))
+    .sort((a, b) => Math.abs(1 - a.share) - Math.abs(1 - b.share));
+
+  const top = Math.max(...weights);
+  const step = 1 / weights.filter((w) => w >= top * CORE_SHARE).length;
+  const slopes = points.flatMap((a, i) => points.slice(i + 1).filter((b) => Math.abs(a.share - b.share) >= MIN_VALUE_GAP).map((b) => (a.price - b.price) / (a.share - b.share)));
+  const median = (n: number[]) => quantile([...n].sort((a, b) => a - b), 0.5);
+  const perStep = slopes.length >= MIN_LEARN_LISTINGS ? median(slopes) * step : Math.log(STEP_UP.usual);
+  const stepUp = Math.min(STEP_UP.max, Math.max(STEP_UP.min, Math.exp(perStep)));
+  const asks = points.slice(0, PRICED_FROM).map((p) => Math.exp(p.price + (Math.log(stepUp) / step) * (1 - p.share))).sort((a, b) => a - b);
+  const round = (n: number) => Number(n.toPrecision(2));
+  // The cheapest offers sell first, so the range runs from there up to the typical ask, not beyond it.
+  const highDiv = quantile(asks, 0.5);
+  const solid = listings.filter((l) => l.kind === "close").length >= MIN_LEARN_LISTINGS;
+  const spread = solid ? 1 : Math.sqrt(stepUp);
+  return {
+    lowDiv: round(Math.min(quantile(asks, 0.15), highDiv / 1.15) / spread),
+    highDiv: round(highDiv * spread),
+    solid,
+    stepUp: Math.round(stepUp * 10) / 10,
+    learnedFrom: points.length,
+  };
+}
+
 /** Compares the item with each listing, modifier by modifier, and says whether a cheap one is a real bargain. */
 export function compareListings(
   lines: readonly string[],

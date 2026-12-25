@@ -2271,7 +2271,7 @@ function inferLocalScope(ctx?: StatResolveContext): Set<NonNullable<Trade2StatDi
     cat.startsWith("weapon") ||
     resolvedBaseCat.startsWith("weapon") ||
     Boolean(baseEntry?.weapon) ||
-    /\b(?:bow|crossbow|trarthan\s+cannons?|wand|staff|staves|quarterstaff|quarterstaves|sceptre|dagger|claw|spear|flail|mace|sword|axe|trap|traps|hammer|maul|club|blade|rapier|halberd|glaive)\b/.test(
+    /\b(?:bow|crossbow|trarthan\s+cannons?|wand|staff|staves|quarterstaff|quarterstaves|sceptre|dagger|claw|spear|flail|mace|sword|axe|trap|talisman|hammer|maul|club|blade|rapier|halberd|glaive)s?\b/.test(
       combined,
     )
   ) {
@@ -2296,7 +2296,7 @@ function inferLocalScope(ctx?: StatResolveContext): Set<NonNullable<Trade2StatDi
     (cat.startsWith("armour") ||
       resolvedBaseCat.startsWith("armour") ||
       Boolean(baseEntry?.armour) ||
-      /\b(?:body armour|helmet|boots|gloves|focus|foci|chest|vestments|robe|greaves|gauntlets|helm|circlet|hood|tiara|bracers|jacket|coat|mantle|garb|slippers|sandals|mitts|wraps|crown|mask|cap)\b/.test(
+      /\b(?:body armours?|helmets?|boots|gloves|focus|foci|chest|vestments|robe|greaves|gauntlets|helm|circlet|hood|tiara|bracers|jacket|coat|mantle|garb|slippers|sandals|mitts|wraps|crown|mask|cap)\b/.test(
         combined,
       ))
   ) {

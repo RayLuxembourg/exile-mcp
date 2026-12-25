@@ -705,6 +705,12 @@ function extractMovementSpeed(lines: string[]): number {
   return 0;
 }
 
+/** Worth of a modifier next to others when only its text is known, as on another seller's item. */
+export function modifierWorth(line: string): number {
+  const bucket = classifySynergyBucket(line);
+  return bucket === "utility" ? tierPoints(1, bucket) : Math.max(tierPoints(null, bucket, line), 1.8);
+}
+
 function tierPoints(tier: number | null, bucket: string, line?: string): number {
   const bucketMult =
     bucket === "skill_levels" || bucket === "spirit" || bucket === "movement_speed"

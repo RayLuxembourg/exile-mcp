@@ -42,6 +42,7 @@ Breath of the Mountains
 Sapphire Charm
 --------
 Lasts 4.70 Seconds
+Runic Ward: 45
 --------
 Item Level: 72
 --------

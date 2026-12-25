@@ -412,6 +412,22 @@
         const cheapest = live.comparison?.listings?.[0]?.div;
         const rate = live.chaosPerDivine;
         const chaos = (n) => (rate ? `${Math.round(n * rate).toLocaleString("en-US")} chaos` : "");
+        const est = live.unlisted;
+        if (est && est.highDiv >= 0.05) {
+          const cheap = est.highDiv < 1 && rate;
+          const closest = live.comparison.listings[live.comparison.closest];
+          const lacks = closest.rolls.filter((r) => r.state === "missing").map((r) => r.mod);
+          const short = (mods) => `${mods.slice(0, 2).map(plainMod).join(" and ")}${mods.length > 2 ? ` and ${mods.length - 2} more` : ""}`;
+          return {
+            lead: live.comparison?.listings.some((l) => l.matched === l.total) ? "Sell it for about" : "Nobody sells one like it. Estimated price",
+            figure: cheap ? `${span(Math.round(est.lowDiv * rate), Math.round(est.highDiv * rate))} chaos` : `${span(est.lowDiv, est.highDiv)} div`,
+            under: [
+              `The closest one asks ${money(closest.div)}${closest.extras.length ? ` and has ${short(closest.extras)}${lacks.length ? ` instead of ${short(lacks)}` : ""}` : lacks.length ? ` and has no ${short(lacks)}` : ""}.`,
+              `Start near ${money(est.highDiv)} and lower it if nobody asks. Worked out from ${plural(est.learnedFrom, "similar listing")}.`,
+            ],
+            warn: est.solid ? "" : "Rough estimate: even the closest ones miss a lot of what yours has.",
+          };
+        }
         if (near) {
           const [lo, hi] = sellRange(near);
           if (lo != null && hi != null) {
@@ -497,10 +513,14 @@
       function statName(mod) {
         const number = mod.match(/^([A-Za-z' ]+): [\d.%-]+$/);
         if (number) return number[1];
+        const leech = mod.match(/^Leech .* as (Life|Mana)$/i);
+        if (leech) return `${leech[1]} leech`;
         const cut = mod.replace(/^(?:Adds |Gain |Leech(?:es)? )?[+-]?[\d.]+%?(?: to [\d.]+)?\s+(?:to |increased |total |of )?/i, "");
         const name = cut === mod ? mod.replace(/\d+(?:\.\d+)?/g, "X") : cut;
         return name.charAt(0).toUpperCase() + name.slice(1);
       }
+      /** A modifier's wording as part of a sentence: "15% increased attack speed", "mana leech". */
+      const plainMod = (mod) => mod.replace(/^Leech ([\d.]+%) of .* as (Life|Mana)$/i, "$1 $2 leech").toLowerCase();
       function rollText(mod, n) {
         const v = Math.round(n * 100) / 100;
         return /^\+?[\d.]+%|\d%/.test(mod) ? `${v}%` : /^\+/.test(mod) ? `+${v}` : `${v}`;
@@ -621,7 +641,8 @@
       function priceView() {
         const p = describePrice(data.liveComps, data.price || {});
         const cmp = data.liveComps?.comparison;
-        const near = data.liveComps?.nearest;
+        const est = data.liveComps?.unlisted;
+        const near = est ? { sellAboveDiv: est.lowDiv, sellBelowDiv: est.highDiv } : data.liveComps?.nearest;
         view.innerHTML = `${itemHead()}
           <section class="price">
             ${p.words ? `<div class="figure words">${esc(p.words)}</div>` : `<div class="lead">${esc(p.lead)}</div><div class="figure">${esc(p.figure)}</div>`}

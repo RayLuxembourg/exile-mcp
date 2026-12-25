@@ -71,6 +71,10 @@ describe("trade/url stat resolution & league handling", () => {
 
   it("uses the id of the item type when several share one wording", () => {
     const id = (text: string, category: string) => resolveTrade2StatId(text, { category })?.id;
+    for (const weapon of ["Bows", "Talismans", "Two Hand Maces"]) expect(id("5% increased Attack Speed", weapon)).toBe("explicit.stat_210067635");
+    for (const armour of ["Body Armours", "Helmets", "Boots"]) expect(id("+47 to Armour", armour)).toBe("explicit.stat_3484657501");
+    expect(id("+47 to Armour", "Belts")).toBe("explicit.stat_809229260");
+    expect(id("5% increased Attack Speed", "Quivers")).toBe("explicit.stat_681332047");
     expect(id("61% more Spell Damage", "Wands")).toBe("explicit.stat_586295982");
     expect(id("19% more Spell Damage", "Foci")).toBe("explicit.stat_3217704906");
     expect(id("61% more Spell Damage", "Staves")).toBe("explicit.stat_2886964002");

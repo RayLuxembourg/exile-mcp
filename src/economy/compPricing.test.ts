@@ -7,7 +7,9 @@ import { createExileMcpMcpHandler } from "../mcp/server.js";
 import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRealQuestionEval } from "../eval/real.js";
 import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
-import { bracketByNearestCopies, compareListings, copiedHeaderNumbers } from "./compareListings.js";
+import { bracketByNearestCopies, compareListings, copiedHeaderNumbers, estimateUnlisted } from "./compareListings.js";
+import { modifierWorth } from "./pricing.js";
+import { demandWorth } from "../data/modDemand-1.0.js";
 import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
@@ -1577,8 +1579,8 @@ describe("comp search performance and pricing provenance", () => {
       expect(out.pricingMethod).toBe("heuristic_fallback");
       expect(out.priceStatus).toBe("no_live_comps");
       expect(out.priceSource).toBe("none");
-      // 4 unique levels: level 0 alone, then at most 2 at a time.
-      expect(searches).toBe(4);
+      // 3 unique levels: level 0 alone, then at most 2 at a time.
+      expect(searches).toBe(3);
       expect(maxActive).toBeGreaterThanOrEqual(2);
     } finally {
       if (prev === undefined) delete process.env.EXILE_MCP_COMP_LEVEL_CONCURRENCY;
@@ -2096,6 +2098,70 @@ describe("unique key stats from real listings (2026-12-25)", () => {
     expect(bracketByNearestCopies(["Grants Skill: Level 18 Fangs of Agnar", ...roll(7.29, 17)], [...near, ...better, ...far])).toEqual({ sellAboveDiv: 7, sellBelowDiv: 28, cheapestBetterDiv: 10, worseCount: 3, betterCount: 3 });
     expect(bracketByNearestCopies(roll(7.29, 17), near)).toMatchObject({ sellAboveDiv: 7, sellBelowDiv: null });
     expect(bracketByNearestCopies(roll(7.29, 17), far)).toBeNull();
+  });
+
+  describe("items nobody sells", () => {
+    const gloves = (cold: string, lightning: string, fire: string, crit: number, sixth: string) => [
+      `Adds ${cold} Cold damage to Attacks`,
+      `Adds ${lightning} Lightning damage to Attacks`,
+      `Adds ${fire} Fire damage to Attacks`,
+      "+2 to Level of all Melee Skills",
+      `${crit}% increased Critical Damage Bonus`,
+      sixth,
+    ];
+    const LEECH = "Leech 8.01% of Physical Attack Damage as Mana";
+    const SPEED = "15% increased Attack Speed";
+    const mine = (sixth: string) => gloves("21 to 37", "3 to 57", "20 to 34", 29, sixth);
+    const rivals = [
+      { div: 320, mods: gloves("20 to 35", "2 to 40", "30 to 42", 27, "+26% to Cold Resistance") },
+      { div: 500, mods: gloves("23 to 35", "4 to 70", "18 to 32", 28, SPEED) },
+      { div: 500, mods: gloves("24 to 37", "2 to 65", "15 to 27", 27, "Leech 9.66% of Physical Attack Damage as Life") },
+      { div: 600, mods: gloves("20 to 35", "2 to 42", "21 to 34", 26, "28% increased Critical Hit Chance") },
+      { div: 680, mods: gloves("17 to 30", "3 to 69", "26 to 37", 27, "32% increased Critical Hit Chance") },
+      { div: 700, mods: gloves("16 to 29", "3 to 68", "28 to 40", 29, "32% increased Critical Hit Chance") },
+      { div: 1188, mods: gloves("22 to 37", "2 to 66", "17 to 32", 27, "34% increased Critical Hit Chance") },
+    ];
+    const worth = (mod: string) => demandWorth("Gloves", mod, modifierWorth(mod));
+
+    it("prices from what rivals have instead, not only from what they lack", () => {
+      const out = estimateUnlisted(mine(LEECH), rivals, true, worth)!;
+      expect(out).toMatchObject({ solid: true, learnedFrom: 7 });
+      expect(out.lowDiv).toBeGreaterThanOrEqual(320);
+      // A pair with attack speed in place of the leech asks 500, so this one is not worth much more.
+      expect(out.highDiv).toBeLessThanOrEqual(600);
+      expect(estimateUnlisted(mine("34% increased Critical Hit Chance"), rivals.slice(0, 6), true, worth)!.highDiv).toBeGreaterThan(out.highDiv);
+    });
+
+    it("gives no estimate when one just as good is on sale or too few are", () => {
+      expect(estimateUnlisted(mine(LEECH), [...rivals, { div: 400, mods: mine(LEECH) }], true, worth)).toBeNull();
+      expect(estimateUnlisted(mine(LEECH), rivals.slice(0, 2), true, worth)).toBeNull();
+    });
+
+    it("unticks the least valuable modifier first and never the best one", async () => {
+      const base = recordedTrade2Fetch(pack);
+      const bodies: any[] = [];
+      const f = (async (input: string | URL | Request, init?: RequestInit) => {
+        if (!String(input).includes("/search/")) return base(input, init);
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ id: "Q0", total: 0, result: [] }), { status: 200 });
+      }) as typeof fetch;
+      const text = ["Item Class: Gloves", "Rarity: Rare", "Brimstone Paw", "Secured Wraps", "--------", "Item Level: 83", "--------", ...mine(LEECH)].join("\n");
+      await priceItemWithComps({ item_text: text, liveComps: true, trade: trade(f) });
+      const wanted = (b: any, type: string) => b.query.stats.filter((g: any) => g.type === type);
+      const size = (b: any) => wanted(b, "and").flatMap((g: any) => g.filters).length;
+      expect(size(bodies[0])).toBe(6);
+      expect(size(bodies[1])).toBe(5);
+      const melee = "explicit.stat_9187492";
+      expect(JSON.stringify(wanted(bodies[2], "and"))).toContain(melee);
+      expect(wanted(bodies[2], "count").some((g: any) => g.value.min === 3 && g.filters.length === 4)).toBe(true);
+      expect(JSON.stringify(wanted(bodies[3], "and"))).toContain(melee);
+    });
+
+    it("lets the market correct the rules where it clearly disagrees", () => {
+      expect(demandWorth("Boots", "Immune to Chill", modifierWorth("Immune to Chill"))).toBeGreaterThan(modifierWorth("Immune to Chill"));
+      expect(demandWorth("Gloves", "+300 to Accuracy Rating", 2)).toBeLessThan(1);
+      expect(demandWorth("Gloves", LEECH, 0.48)).toBe(0.48);
+    });
   });
 
   describe("compareListings", () => {

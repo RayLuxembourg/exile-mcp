@@ -28,7 +28,11 @@ import {
   quantile,
   type ListingComparison,
   type NearestCopies,
+  CORE_SHARE,
+  estimateUnlisted,
+  type UnlistedEstimate,
 } from "./compareListings.js";
+import { demandWorth } from "../data/modDemand-1.0.js";
 import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
 import { fetchPoe2ScoutPrices } from "../meta/fetchers.js";
 import { readTrade2DiskCache, writeTrade2DiskCache } from "../trade/diskCache.js";
@@ -37,6 +41,7 @@ import { inferTabletType, isTabletItem, isWaystoneItem, scoreTabletMod } from ".
 import type { ParsedPoe2Item, TabletType } from "../types.js";
 import {
   assessCleanCraftingBase,
+  modifierWorth,
   extractItemHeaderMetrics,
   isExceptionalSocketsForClass,
   pricePoe2Item,
@@ -154,6 +159,8 @@ export type CompPriceResult = Omit<
   closestCopies?: { askingDiv: number[]; url: string };
   /** Bracket from the nearest copies on sale, for items with no exact match. */
   nearest?: NearestCopies;
+  /** Price of an item that nobody sells, worked out from lesser ones. */
+  unlisted?: UnlistedEstimate;
   /** The listings found, compared with the item modifier by modifier. */
   comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
@@ -1223,7 +1230,7 @@ export function pickUniqueKeyStats(
   return { enchants, variants, premium: premium.sort((a, b) => b.gain - a.gain).map((p) => p.stat), rolls };
 }
 
-const NEAR_LEVEL_FACTOR = 0.8;
+const NEAR_LEVEL_FACTOR = 0.7;
 const MIN_NEAR_STATS = 4;
 
 /** The item's modifiers that most of the priced listings lack or have at a clearly lower roll. */
@@ -1234,32 +1241,58 @@ function missingFromMost(comparison: ListingComparison | null, divs: readonly nu
 /** A signed-out search refuses more than this many alternatives. */
 const MAX_NEAR_STATS = 6;
 
-/** Rares are almost never listed twice: asks for the most valuable modifier plus all but one, then about half, of the others. */
+/** With all six modifiers in place the item level no longer matters. */
+const FULL_ITEM_MODS = 6;
+/** Resistance and life totals count like one good modifier of their own. */
+const TOTAL_WEIGHT = 2.4;
+/** Weapon damage is what the weapon is bought for. */
+const MAIN_DAMAGE_WEIGHT = 4;
+
+/**
+ * Rares are almost never listed twice, so this searches the way a player unticks modifiers: first the ones worth least
+ * (mana leech), then any one of the core, then any two. The best modifier always stays,
+ * and so does the damage or defence that the item is about.
+ */
 function nearLevels(
   stats: { pseudo: CompStat[]; mods: CompStat[] },
-  item: { itemClass: string | null; corrupted?: boolean },
+  weightOf: (label: string) => number,
+  item: { itemClass: string | null; ilvl?: number; corrupted?: boolean; defences?: { armour?: number; evasion?: number; energyShield?: number } },
+  metrics: ParsedItemHeaderMetrics,
   league?: string,
 ): CompLevelCandidate[] {
-  const own = stats.mods.filter((m) => m.base != null && !/\((?:implicit|enchant)\)/i.test(m.label));
-  const [key, ...others] = own;
-  const rest = [...others, ...stats.pseudo].slice(0, MAX_NEAR_STATS);
-  if (!key || rest.length + 1 < MIN_NEAR_STATS) return [];
-  const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), min: minRoll(c, NEAR_LEVEL_FACTOR) });
-  return [...new Set([rest.length - 1, Math.ceil(rest.length / 2)])].map((matches) => ({
-    tag: "near" as const,
-    labels: [key.label],
+  const { min_pdps: minPdps, min_edps: minEdps, ...defences } = mainNumberFilters(item, metrics, NEAR_LEVEL_FACTOR);
+  const numbers = {
+    ...(minPdps != null ? { min_pdps: minPdps } : {}),
+    ...(minEdps != null ? { min_edps: minEdps } : {}),
+    // The defence of a bare base adds no value.
+    ...([...stats.pseudo, ...stats.mods].some((s) => DEFENCE_ROLL_RE.test(s.label)) ? defences : {}),
+  };
+  const own = [...stats.mods.filter((m) => !/\((?:implicit|enchant)\)/i.test(m.label) && !isWeaponModCoveredByDpsFilter(m, { minPdps, minEdps })), ...stats.pseudo]
+    .map((c) => ({ c, weight: weightOf(c.label) }))
+    .sort((a, b) => b.weight - a.weight);
+  if (own.length < MIN_NEAR_STATS) return [];
+  const core = own.filter((o, i) => i < 3 || o.weight >= own[0]!.weight * CORE_SHARE).slice(0, MAX_NEAR_STATS + 1).map((o) => o.c);
+  const [best, ...rest] = core;
+  const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), ...(c.base != null ? { min: minRoll(c, NEAR_LEVEL_FACTOR) } : {}) });
+  const ask = (labels: CompStat[], params: Partial<Trade2LiveSearchParams>): CompLevelCandidate => ({
+    tag: "near",
+    labels: labels.map((c) => c.label),
     params: {
       league,
       rarity: "nonunique",
       ...(item.itemClass ? { category: item.itemClass } : {}),
       corrupted: Boolean(item.corrupted),
-      stats: [toFilter(key)],
-      any_stats: rest.map(toFilter),
-      min_any_match: matches,
+      ...numbers,
+      ...params,
       sort: "price_asc",
       limit: CHEAPEST_N,
     },
-  }));
+  });
+  const all = [...core].sort((a, b) => Number(b.otherSource ?? false) - Number(a.otherSource ?? false));
+  return [
+    ask(core, { stats: all.map(toFilter), ...(own.length < FULL_ITEM_MODS && item.ilvl && item.ilvl > 3 ? { min_ilvl: item.ilvl - 3 } : {}) }),
+    ...[1, 2].filter((n) => rest.length > n).map((n) => ask([best!], { stats: [toFilter(best!)], any_stats: rest.map(toFilter), min_any_match: rest.length - n })),
+  ];
 }
 
 /** Asks for the damage and defences that make up at least half of the item's total, at this share of its numbers. */
@@ -1595,6 +1628,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   let nearest: NearestCopies | null = null;
   let comparison: ListingComparison | null = null;
+  let unlisted: UnlistedEstimate | null = null;
   const buildNoCompsResult = (opts: {
     status: "no_live_comps" | "thin_market";
     reason: string;
@@ -1705,6 +1739,9 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       estimatedMinChaos: null,
       estimatedMaxChaos: null,
       recommendedStartPrice: null,
+      ...(nearest ? { nearest } : {}),
+      ...(comparison ? { comparison } : {}),
+      ...(unlisted ? { unlisted } : {}),
       ...(opts.fracturedFloorDiv != null ? { fractured_floor_div: opts.fracturedFloorDiv } : {}),
       compSearchUrl: resolvedUrl,
       tradeSearchUrl: resolvedUrl,
@@ -1780,6 +1817,15 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   const league = heuristic.league;
   const weights = new Map(heuristic.modBreakdown.map((m) => [m.line, m.weightScore]));
+  // A plain copy shows no tiers, which must not make a damage or skill modifier look worthless.
+  const values = new Map(heuristic.modBreakdown.map((m) => [normalizeModKey(m.line), m.tier == null && m.synergyBucket !== "utility" ? Math.max(m.weightScore, 1.8) : m.weightScore]));
+  const weightOf = (label: string) => {
+    if (/^Rune Sockets:/.test(label)) return 0;
+    if (isDamageNumber(label)) return MAIN_DAMAGE_WEIGHT;
+    if (isDefenceNumber(label)) return TOTAL_WEIGHT;
+    if (/^\d+(?:%? total|% chaos resistance| life| energy shield)/.test(label)) return TOTAL_WEIGHT;
+    return demandWorth(item.itemClass, label, values.get(normalizeModKey(label)) ?? modifierWorth(label));
+  };
   const statResolveCtx = {
     category: item.itemClass ?? undefined,
     base_type: item.baseType || undefined,
@@ -1911,7 +1957,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
   }
 
-  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan ? [] : nearLevels(stats, item, league);
+  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan ? [] : nearLevels(stats, weightOf, item, headerMetrics, league);
   const levelCandidates: CompLevelCandidate[] = isUnique
     ? uniqueCandidates(uniquePick)
     : isWaystone
@@ -1925,8 +1971,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
               .map(({ lvl, idx }) => levelParams(stats, lvl, item, headerMetrics, league, idx))
               .filter(({ labels }) => !isJewel || labels.length >= 2)
               .flatMap((c, idx) => {
-                // Near searches take the place of the two loosest ones, which ignore most of the item.
-                if (near.length > 0 && idx >= 1) return idx === 1 ? [c, ...near] : [];
+                // Near searches take the place of the looser ones, which ignore most of the item.
+                if (near.length > 0 && idx >= 1) return idx === 1 ? near : [];
                 if (!item.fractured || idx !== 2) return [c];
                 // Few identical fractures are ever listed: the same mods without the fracture still set a floor.
                 const plain = { pseudo: stats.pseudo, mods: stats.mods.map(({ fractured: _f, ...m }) => m) };
@@ -2189,6 +2235,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     const copies = [...seenCopies.values()];
     nearest = bracketByNearestCopies(ownLines, copies, !isUnique);
     comparison = compareListings(ownLines, copies, !isUnique);
+    // Nothing on sale has everything this item has: learn from lesser ones what the missing part is worth.
+    if (!isUnique) unlisted = estimateUnlisted(ownLines, copies, true, weightOf);
   }
 
   const updateKeyModsForLevel = (chosenLabels: readonly string[], dpsFilters?: { minDps?: number; minPdps?: number; minEdps?: number }) => {
@@ -2500,6 +2548,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     keyMods,
     ...(priceIsFloor ? { priceIsFloor, unmatchedMods } : {}),
     ...(nearest ? { nearest } : {}),
+    ...(unlisted ? { unlisted } : {}),
     ...(comparison ? { comparison } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
