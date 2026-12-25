@@ -684,6 +684,8 @@ export interface SspSolveOptions {
   includeEssences?: boolean;
   includeForgemarks?: boolean;
   forgemarkConfig?: ForgemarkConfig;
+  /** Follow the most likely hits instead of the best ones, so the steps read like a normal run. */
+  includeGuide?: boolean;
   /** Socket Serle's Triumph (+1 Suffix Modifier allowed, raising max suffixes to 4). */
   serleTriumph?: boolean;
   /** Account for Astrid's Creativity (Socket-bound, Limited to: 1 — raises crafted modifier capacity to 2). */
@@ -1085,6 +1087,16 @@ export interface SspRejectedAlternative {
   reason: string;
 }
 
+/** One move of the optimal policy on the most likely run of misses. */
+export interface SspMissMove {
+  action: string;
+  restart: boolean;
+  /** The miss also removed a modifier the item already had. */
+  lostTarget: boolean;
+  /** No slot is left for another modifier. */
+  full: boolean;
+}
+
 export interface SspPrincipalStep {
   step: number;
   state: SspState;
@@ -1100,6 +1112,8 @@ export interface SspPrincipalStep {
   onHitState: SspState;
   onMissState: SspState | null;
   onMissAction: string;
+  /** What to do after a miss, another miss, and so on until the moves repeat. */
+  missPath: SspMissMove[];
   notesHint?: string;
   matchingWeight?: number;
   totalPoolWeight?: number;
@@ -4891,6 +4905,12 @@ export function solveCraftSspMdp(
     let hitTransitions = entry.transitions
       .filter((tr) => (tr.hitMask & cur.hitMask) === cur.hitMask && (tr.hitMask & ~cur.hitMask) !== 0)
       .sort((a, b) => destRemainingEv(a) - destRemainingEv(b) || b.prob - a.prob || a.hitMask - b.hitMask);
+    if (input.includeGuide) {
+      const likely = hitTransitions
+        .filter((tr) => isTerminalGoal(tr.hitMask, tr.junkP, tr.junkS) || policy[stateKeyOf(tr)]?.shouldRestart === false)
+        .sort((a, b) => b.prob - a.prob);
+      if (likely.length > 0) hitTransitions = likely;
+    }
     if (hitTransitions.length === 0) {
       hitTransitions = entry.transitions
         .filter((tr) => (tr.hitMask & ~cur.hitMask) !== 0)
@@ -4982,6 +5002,24 @@ export function solveCraftSspMdp(
           onMissAction = `${missPolicy.action} (remaining EV ${Math.round(missPolicy.expectedRemainingEx)} ex vs ${Math.round(optimalEvEx)} ex restart)`;
         }
       }
+    }
+
+    const missPath: SspMissMove[] = [];
+    const seenMisses = new Set<string>([curKey]);
+    for (let st: SspState | null = isCleanupStep ? null : onMissState; st && !seenMisses.has(stateKeyOf(st)); ) {
+      const at: SspState = st;
+      const move: SspPolicyEntry | undefined = policy[stateKeyOf(at)];
+      if (!move) break;
+      seenMisses.add(stateKeyOf(at));
+      const { hitP, hitS } = hitCountsForMask(at.hitMask);
+      missPath.push({
+        action: move.action,
+        restart: move.shouldRestart,
+        lostTarget: (at.hitMask & cur.hitMask) !== cur.hitMask,
+        full: hitP + at.junkP >= availP && hitS + at.junkS >= availS,
+      });
+      if (move.shouldRestart) break;
+      st = [...move.transitions].filter((tr) => tr.hitMask === at.hitMask).sort((a, b) => b.prob - a.prob)[0] ?? null;
     }
 
     const onHitState: SspState = {
@@ -5142,6 +5180,7 @@ export function solveCraftSspMdp(
       onHitState,
       onMissState,
       onMissAction,
+      missPath,
       ...(rawChosen?.notesHint ? { notesHint: rawChosen.notesHint } : {}),
       ...(matchingWeight !== undefined ? { matchingWeight } : {}),
       ...(totalPoolWeight !== undefined ? { totalPoolWeight } : {}),

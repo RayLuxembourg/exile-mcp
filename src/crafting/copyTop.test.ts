@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveBundledModPool } from "../data/pools.js";
 import { findMatchingEssences } from "../data/essences-1.0.js";
 import { computeCraftPlan } from "./mdp.js";
-import { buildItemRecipe } from "./itemRecipe.js";
+import { buildItemRecipe, type RecipeStep } from "./itemRecipe.js";
 import { parsePoe2Item } from "./parser.js";
 import { finishedItemText, pickTargets, planTopOption, relaxMod, topModsForSlot } from "./copyTop.js";
 
@@ -93,20 +93,22 @@ Item Level: 82
   const pool = resolveBundledModPool("Solar Amulet")!;
   const recipe = buildItemRecipe({ item: AMULET, pool, exPerDiv: 315, baseDiv: 10, essencePrices: { "perfect essence of enhancement": 630 } });
   const [exact, budget] = recipe.options;
+  const names = (s: RecipeStep) => s.use.flat().map((c) => c.name).join(" + ");
 
   it("starts from a base with the fracture and covers every modifier once", () => {
     expect(recipe.base).toEqual({ name: "Solar Amulet", ilvl: 82, fractured: { line: "38% increased Critical Damage Bonus", min: 35 } });
     expect(recipe.left_out).toEqual([]);
     expect(exact!.reachable).toBe(true);
-    expect(exact!.steps[0]).toMatchObject({ use: "Perfect Essence of Enhancement", goal: "36% increased Global Armour, Evasion and Energy Shield", cost_per_try_div: 2 });
+    expect(exact!.steps[0]).toMatchObject({ use: [[{ name: "Perfect Essence of Enhancement", tier: "Perfect" }]], keep: [{ mod: "36% increased Global Armour, Evasion and Energy Shield" }], cost_per_try_div: 2 });
     // An item holds one desecrated modifier, so only one step may add one.
-    expect(exact!.steps.filter((s) => /Collarbone|Cranium|Rib/.test(s.use))).toHaveLength(1);
-    expect(exact!.steps.map((s) => s.goal)).toContain("22% increased Deflection Rating");
+    expect(exact!.steps.filter((s) => /Collarbone|Cranium|Rib/.test(names(s)))).toHaveLength(1);
+    expect(exact!.steps.at(-1)!.keep[0]!.mod).toBe("22% increased Deflection Rating");
+    expect(exact!.mods.map((m) => m.step).sort()).toEqual([0, 1, 2, 3, 4, null]);
   });
 
   it("uses plain step names and keeps skill levels in the cheaper version", () => {
     expect(JSON.stringify(recipe.options)).not.toMatch(/remaining EV|principal hit|lvl >=|\(union\)/);
-    expect(budget!.result).toContain("+3 to Level of all Melee Skills");
+    expect(budget!.mods.map((m) => m.line)).toContain("+3 to Level of all Melee Skills");
     expect(budget!.average_div!).toBeLessThan(exact!.average_div!);
     expect(budget!.unlucky_div!).toBeGreaterThanOrEqual(budget!.average_div!);
   });
@@ -116,5 +118,41 @@ Item Level: 82
       const steps = option.steps.reduce((sum, s) => sum + s.spend_div!, 0);
       expect(Math.abs(10 + steps - option.average_div!)).toBeLessThan(0.1);
     }
+  });
+
+  it("names the orb tier, fills six slots step by step and says what a miss needs", () => {
+    const exalt = exact!.steps[1]!;
+    expect(exalt.use[0]!.at(-1)).toMatchObject({ name: "Greater Exalted Orb", tier: "Greater", min_level: 35 });
+    expect(exalt.keep.length).toBeGreaterThan(1);
+    expect(exact!.steps[0]!.slots).toEqual({ prefixes: ["now", "empty", "empty"], suffixes: ["locked", "empty", "empty"] });
+    expect(exact!.steps.at(-1)!.slots).toEqual({ prefixes: ["done", "done", "hidden"], suffixes: ["locked", "done", "done"] });
+    // A plain Chaos Orb can hit the finished essence modifier; Omen of Light only takes the desecrated one.
+    expect(exalt.misses[0]).toMatchObject({ kind: "clean", risky: true, use: [{ name: "Chaos Orb", tier: "Regular" }] });
+    expect(exact!.steps.at(-1)!.misses[0]).toMatchObject({ kind: "clean", risky: false });
+  });
+
+  it("starts a Bloodforged weapon from its locked modifier and keeps a two-line desecrated modifier whole", () => {
+    const kris = parsePoe2Item(`Rarity: Rare
+Maelström Fang
+Spectral Kris
+--------
+Item Level: 82
+--------
+Grants Skill: Level 18 Grasp of Darkness
+--------
+Trigger Engulf In Darkness on Hit with Chaos Skills (fractured)
+172% increased Physical Damage
+61% increased Critical Hit Chance
+60% increased Physical Damage (desecrated)
++139 to Accuracy Rating (desecrated)
+Adds 23 to 39 Physical Damage (crafted)
++2 to Level of all Attack Skills (crafted)`);
+    const r = buildItemRecipe({ item: kris, pool: resolveBundledModPool("Spectral Kris")!, exPerDiv: 315, baseDiv: 1, markPrices: { "bloodvial of komaki": 0.764 } });
+    expect(r.base.fractured).toEqual({ line: "Trigger Engulf In Darkness on Hit with Chaos Skills", min: null });
+    expect(r.lock).toMatchObject({ kind: "bloodmark", tools: [{ name: "Bloodvial of Komaki", price_div: 0.76 }] });
+    expect(r.base_skills).toEqual(["Level 18 Grasp of Darkness"]);
+    expect(r.left_out).toEqual([]);
+    expect(r.options[0]!.mods).toHaveLength(6);
+    expect(r.options[0]!.mods.map((m) => m.line)).toContain("60% increased Physical Damage / +139 to Accuracy Rating");
   });
 });

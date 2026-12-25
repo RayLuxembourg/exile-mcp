@@ -137,19 +137,61 @@ export async function fetchDirectExPerDivine(
   }
 }
 
+async function fetchNinjaOverview(league: string, type: string, opts: Trade2SearchOptions): Promise<unknown> {
+  const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=${type}`;
+  const res = await (opts.fetchImpl ?? fetch)(url, {
+    headers: { accept: "application/json", "user-agent": resolveUserAgent(opts.userAgent) },
+    signal: AbortSignal.timeout(6_000),
+  });
+  return res.ok ? readResponseJsonWithCap<unknown>(res, undefined, "poe.ninja exchange") : null;
+}
+
+/** Forgemark and Bloodvial prices in divines, keyed by lower-case item name. */
+export async function fetchMarkPrices(league: string, opts: Trade2SearchOptions = {}): Promise<Record<string, number>> {
+  const key = `marks:${league.trim().toLowerCase()}`;
+  const cached = readTrade2DiskCache<Record<string, number>>("exchange", key, { cacheDir: opts.cacheDir, nowImpl: opts.nowImpl, noCache: opts.noCache });
+  if (cached) return cached;
+  const body = (await fetchNinjaOverview(league, "Forgemarks", opts)) as {
+    core?: { primary?: string };
+    lines?: Array<{ id?: string; primaryValue?: number }>;
+    items?: Array<{ id?: string; name?: string }>;
+  } | null;
+  if (body?.core?.primary !== "divine" || !Array.isArray(body.lines)) return {};
+  const names = new Map((body.items ?? []).map((i) => [i.id, i.name]));
+  const prices: Record<string, number> = {};
+  for (const l of body.lines) {
+    const name = names.get(l.id);
+    if (name && typeof l.primaryValue === "number" && l.primaryValue > 0) prices[name.toLowerCase()] = l.primaryValue;
+  }
+  writeTrade2DiskCache("exchange", key, prices, TRADE2_EXCHANGE_DISK_TTL_MS, { cacheDir: opts.cacheDir, nowImpl: opts.nowImpl, noCache: opts.noCache });
+  return prices;
+}
+
+/** Item icons from the trade site's own currency list, keyed by lower-case name. They change once a league. */
+export async function fetchCurrencyIcons(opts: Trade2SearchOptions = {}): Promise<Record<string, string>> {
+  const cached = readTrade2DiskCache<Record<string, string>>("exchange", "icons", { cacheDir: opts.cacheDir, nowImpl: opts.nowImpl, noCache: opts.noCache });
+  if (cached) return cached;
+  const res = await (opts.fetchImpl ?? fetch)(`${TRADE2_API_BASE}/data/static`, {
+    headers: { accept: "application/json", "user-agent": resolveUserAgent(opts.userAgent) },
+    signal: AbortSignal.timeout(6_000),
+  });
+  if (!res.ok) return {};
+  const body = await readResponseJsonWithCap<{ result?: Array<{ entries?: Array<{ text?: string; image?: string }> }> }>(res, undefined, "Trade2 static data");
+  const icons: Record<string, string> = {};
+  for (const e of (body?.result ?? []).flatMap((g) => g.entries ?? [])) {
+    if (e.text && e.image?.startsWith("/gen/image/")) icons[e.text.toLowerCase()] = `https://web.poecdn.com${e.image}`;
+  }
+  writeTrade2DiskCache("exchange", "icons", icons, 24 * 3_600_000, { cacheDir: opts.cacheDir, nowImpl: opts.nowImpl, noCache: opts.noCache });
+  return icons;
+}
+
 /**
  * Volume-weighted in-game Currency Exchange rates from poe.ninja. Trade2's own exchange endpoint sorts the best
  * offers first, so bait listings skew it badly (44 ex per div against a traded 311 on 2026-12-25).
  */
 async function fetchNinjaExchangeRates(league: string, opts: Trade2SearchOptions): Promise<ExchangeRates | null> {
   try {
-    const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=Currency`;
-    const res = await (opts.fetchImpl ?? fetch)(url, {
-      headers: { accept: "application/json", "user-agent": resolveUserAgent(opts.userAgent) },
-      signal: AbortSignal.timeout(6_000),
-    });
-    if (!res.ok) return null;
-    const json = await readResponseJsonWithCap<unknown>(res, undefined, "poe.ninja exchange");
+    const json = await fetchNinjaOverview(league, "Currency", opts);
     return ninjaExchangeRatesFromResponse(json, new Date((opts.nowImpl ?? Date.now)()).toISOString());
   } catch {
     return null;

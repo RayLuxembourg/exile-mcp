@@ -49,6 +49,7 @@ import {
   type FracturedModResolution,
   type SspFracturingComparison,
   type SspMdpResult,
+  type SspMissMove,
   type SspOpeningComparison,
   type SspRestartRecoverySummary,
 } from "./ssp.js";
@@ -116,7 +117,18 @@ export interface CraftPlanStepRejectedAlt {
   reason: string;
 }
 
+/** Item state around a step, for step-by-step displays. */
+export interface CraftPlanStepGuide {
+  gains: string[];
+  /** Unwanted modifiers left on the item when the step hits. */
+  filler_prefixes: number;
+  filler_suffixes: number;
+  misses: SspMissMove[];
+}
+
 export interface CraftPlanStepExtended extends CraftPlanStep {
+  /** Set only with `includeGuide`. */
+  guide?: CraftPlanStepGuide;
   /** Expected total spend on this step including repeats and recovery; `cost_exalted` is one try. */
   expected_spend_ex?: number;
   is_union_step?: boolean;
@@ -1169,6 +1181,9 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
         expected_spend_ex:
           Math.round(Math.max(0, pStep.expectedRemainingEx - (ssp.principalPath[idx + 1]?.expectedRemainingEx ?? 0)) * 10) / 10,
         hit_prob: Math.round(pStep.hitProb * 10000) / 10000,
+        ...(input.includeGuide
+          ? { guide: { gains: pStep.targetLabels, filler_prefixes: pStep.onHitState.junkP, filler_suffixes: pStep.onHitState.junkS, misses: pStep.missPath } }
+          : {}),
         ...(pStep.isUnionStep ? { is_union_step: true } : {}),
         ...(pStep.primaryTargetHitProb !== undefined ? { primary_target_hit_prob: pStep.primaryTargetHitProb } : {}),
         ...(pStep.perTargetHitProbs ? { per_target_hit_probs: pStep.perTargetHitProbs } : {}),
@@ -1497,6 +1512,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
           includeEssences: effectiveIncludeEssences,
           includeForgemarks: input.includeForgemarks,
           forgemarkConfig: input.forgemarkConfig,
+          includeGuide: input.includeGuide,
           serleTriumph: input.serleTriumph,
           astridCreativityEnabled: input.astridCreativityEnabled,
           essenceTargetIndices: hasExplicitEssSubset ? remappedEssIndices : undefined,
@@ -1685,6 +1701,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
         includeEssences: effectiveIncludeEssences ?? true,
         includeForgemarks: input.includeForgemarks,
         forgemarkConfig: input.forgemarkConfig,
+        includeGuide: input.includeGuide,
         serleTriumph: input.serleTriumph,
         astridCreativityEnabled: input.astridCreativityEnabled,
         essenceTargetIndices:
@@ -1891,6 +1908,7 @@ function computeCraftPlanCore(input: CraftPlanExtendedInput): CraftPlanResultExt
           includeEssences: effectiveIncludeEssences,
           includeForgemarks: input.includeForgemarks,
           forgemarkConfig: input.forgemarkConfig,
+          includeGuide: input.includeGuide,
           serleTriumph: input.serleTriumph,
           astridCreativityEnabled: input.astridCreativityEnabled,
           essenceTargetIndices:

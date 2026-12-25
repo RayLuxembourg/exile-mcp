@@ -1,6 +1,6 @@
 import { getQueryTokens, matchesTargetMod, normalizeTargetQuery } from "./targetMatch.js";
 import { guardPlan } from "./guard.js";
-import { computeCraftPlan, type CraftPlanResultExtended } from "./mdp.js";
+import { computeCraftPlan, type CraftPlanResultExtended, type CraftPlanStepGuide } from "./mdp.js";
 import type { ModPoolSpec, ModTierSpec } from "../types.js";
 import type { SnapshotSlotItem } from "../meta/snapshot.js";
 
@@ -165,7 +165,10 @@ export interface TopCraftOption {
   fits_budget: boolean | null;
   why_not?: string;
   when_full?: string;
-  steps: Array<{ step: number; do: string; cost_per_try_div: number; expected_spend_div?: number; hit_chance_pct: number; if_hit?: string; if_miss?: string }>;
+  steps: Array<{ step: number; do: string; cost_per_try_div: number; expected_spend_div?: number; hit_chance_pct: number; if_hit?: string; if_miss?: string; guide?: CraftPlanStepGuide; any_of?: Record<string, number> }>;
+  /** Modifiers that were on the base from the start, with their side. */
+  locked?: Array<{ line: string; side: "prefix" | "suffix" }>;
+  slots?: { prefixes: number; suffixes: number };
 }
 
 /** Plans one target set. An unreachable plan carries no cost. */
@@ -180,9 +183,12 @@ export function planTopOption(input: {
   budgetDiv?: number;
   /** Modifiers already locked on the base you start from. */
   fracturedMods?: string[];
+  includeForgemarks?: boolean;
+  /** Adds item states and miss paths to each step. */
+  includeGuide?: boolean;
 }): TopCraftOption {
   const div = (ex: number | null | undefined) => (ex == null ? null : Math.round((ex / input.exPerDiv) * 100) / 100);
-  const plan = computeCraftPlan({ pool: input.pool, ilvl: input.ilvl, targets: input.targets, prices: input.prices, baseName: input.baseName, ...(input.fracturedMods?.length ? { fracturedMods: input.fracturedMods } : {}) });
+  const plan = computeCraftPlan({ pool: input.pool, ilvl: input.ilvl, targets: input.targets, prices: input.prices, baseName: input.baseName, ...(input.fracturedMods?.length ? { fracturedMods: input.fracturedMods } : {}), ...(input.includeForgemarks ? { includeForgemarks: true } : {}), ...(input.includeGuide ? { includeGuide: true } : {}) });
   const guarded = guardPlan(input.pool, input.ilvl, { ...plan, starting_rarity: plan.starting_rarity ?? (input.fracturedMods?.length ? "rare" : "normal") }) as ReturnType<typeof guardPlan> &
     CraftPlanResultExtended;
   const reachable = plan.reachable !== false && guarded.reachable !== false;
@@ -196,15 +202,23 @@ export function planTopOption(input: {
     fits_budget: input.budgetDiv === undefined ? null : reachable && (div(plan.p80_exalted) ?? Infinity) <= input.budgetDiv,
     ...(reachable ? {} : { why_not: plan.unreachable_targets?.map((u) => `${u.target}: ${u.reason}`).join(" ") || guarded.blocked_steps?.flatMap((b) => b.reasons).join(" ") || "No valid route." }),
     ...(guarded.when_full && reachable ? { when_full: guarded.when_full } : {}),
+    ...(input.includeGuide
+      ? {
+          locked: (plan.fractured_mods_applied ?? []).map(({ line, side }) => ({ line, side })),
+          slots: { prefixes: plan.slot_capacity?.max_prefixes ?? 3, suffixes: plan.slot_capacity?.max_suffixes ?? 3 },
+        }
+      : {}),
     steps: reachable
       ? guarded.steps.map((s) => {
-          const x = s as typeof s & { expected_spend_ex?: number; recovery?: { onHit?: string; onMiss?: string } };
+          const x = s as typeof s & { expected_spend_ex?: number; recovery?: { onHit?: string; onMiss?: string }; guide?: CraftPlanStepGuide; is_union_step?: boolean; per_target_hit_probs?: Record<string, number> };
           return {
             step: s.step,
             do: s.action,
             cost_per_try_div: div(s.cost_exalted) ?? 0,
             ...(x.expected_spend_ex !== undefined ? { expected_spend_div: div(x.expected_spend_ex)! } : {}),
             hit_chance_pct: Math.round(s.hit_prob * 10_000) / 100,
+            ...(x.guide ? { guide: x.guide } : {}),
+            ...(input.includeGuide && x.is_union_step && x.per_target_hit_probs ? { any_of: x.per_target_hit_probs } : {}),
             ...(x.recovery?.onHit ? { if_hit: x.recovery.onHit } : {}),
             ...(x.recovery?.onMiss ? { if_miss: x.recovery.onMiss } : {}),
           };

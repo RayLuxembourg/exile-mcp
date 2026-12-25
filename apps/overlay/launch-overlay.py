@@ -8,7 +8,8 @@ Optional lightweight frameless always-on-top WebView wrapper for the exile-mcp P
   when the user presses Ctrl+C in-game and forwards valid PoE 2 item blocks (including localized tooltips)
   to the local companion server at http://127.0.0.1:4320/api/inspect.
 - Optional click-through cursor-anchored mini-HUD mode (WS_EX_TRANSPARENT | WS_EX_LAYERED).
-- Registers Ctrl+Shift+O (show/hide overlay window) and Ctrl+Shift+A (ask AI sidecar for verdict).
+- Appears when an item is copied and goes back behind the game on the next click outside it, on Esc, or on switching apps.
+- Registers Ctrl+Shift+O (show/hide overlay window) and Ctrl+Shift+A (ask Claude Desktop about the item).
 - Optional opt-in passive hover-dwell / Alt screen-region OCR sidecar (--ocr).
 
 Requirements:
@@ -181,30 +182,6 @@ def post_item_to_server(
         return False
 
 
-def post_ai_advise(
-    base_url: str,
-    *,
-    auth_token: str | None = None,
-    force_refresh: bool = False,
-    timeout_sec: float = HTTP_TIMEOUT_SEC,
-) -> bool:
-    endpoint = base_url.rstrip("/") + "/api/ai/advise"
-    payload: dict[str, object] = {"forceRefresh": force_refresh}
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=data,
-        headers=_build_headers(auth_token),
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            resp.read()
-        return True
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return False
-
-
 def _get_cursor_pos_windows() -> tuple[int, int] | None:
     if sys.platform != "win32":
         return None
@@ -274,6 +251,103 @@ def _find_overlay_hwnd(title: str) -> int:
     return int(ctypes.windll.user32.FindWindowW(None, title) or 0)
 
 
+class OverlayVisibility:
+    """Shows the HUD for an item and puts it away again when the player goes back to the game."""
+
+    SW_HIDE = 0
+    SW_SHOWNOACTIVATE = 4
+    VK_LBUTTON, VK_RBUTTON, VK_ESCAPE = 0x01, 0x02, 0x1B
+
+    def __init__(self, title: str) -> None:
+        import ctypes
+
+        self.user32 = ctypes.windll.user32
+        self.title = title
+        self.shown = True
+        self.pinned = False
+        self.home = 0  # the window the HUD belongs over, normally the game
+        self._return_with_home = False
+
+    def show(self) -> None:
+        hwnd = _find_overlay_hwnd(self.title)
+        front = int(self.user32.GetForegroundWindow() or 0)
+        if front and front != hwnd:
+            self.home = front
+        # Never takes the keyboard away from the game.
+        self.user32.ShowWindow(hwnd, self.SW_SHOWNOACTIVATE)
+        self.shown = True
+        self._return_with_home = False
+        self._pressed()  # forget clicks made while hidden
+
+    def hide(self) -> None:
+        hwnd = _find_overlay_hwnd(self.title)
+        had_focus = int(self.user32.GetForegroundWindow() or 0) == hwnd
+        self.user32.ShowWindow(hwnd, self.SW_HIDE)
+        self.shown = False
+        if had_focus and self.home:
+            self.user32.SetForegroundWindow(self.home)
+
+    def toggle(self) -> None:
+        if self.shown:
+            self._return_with_home = False
+            self.hide()
+        else:
+            self.show()
+
+    def _game_in_front(self) -> bool:
+        import ctypes
+
+        title = ctypes.create_unicode_buffer(64)
+        self.user32.GetWindowTextW(self.user32.GetForegroundWindow(), title, 64)
+        return title.value.startswith("Path of Exile")
+
+    def _pressed(self) -> tuple[bool, bool]:
+        # The low bit catches a press that started and ended between two checks.
+        down = [self.user32.GetAsyncKeyState(k) & 0x8001 != 0 for k in (self.VK_LBUTTON, self.VK_RBUTTON, self.VK_ESCAPE)]
+        return down[0] or down[1], down[2]
+
+    def _cursor_inside(self, hwnd: int) -> bool:
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        pos = _get_cursor_pos_windows()
+        self.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return pos is not None and rect.left <= pos[0] < rect.right and rect.top <= pos[1] < rect.bottom
+
+    def tick(self) -> None:
+        hwnd = _find_overlay_hwnd(self.title)
+        if not hwnd:
+            return
+        clicked, escaped = self._pressed()
+        front = int(self.user32.GetForegroundWindow() or 0)
+        if not self.shown:
+            if self.pinned and self._return_with_home and front == self.home:
+                self.show()
+            return
+        if escaped and (front == hwnd or not self.pinned):
+            self.hide()
+        elif front and front not in (hwnd, self.home):
+            # Another app is in front; a pinned HUD comes back with the game.
+            self._return_with_home = self.pinned
+            self.hide()
+        elif clicked and not self.pinned and not self._cursor_inside(hwnd):
+            self.hide()
+
+    def run(self, stop_event: threading.Event) -> None:
+        for _ in range(40):
+            if _find_overlay_hwnd(self.title):
+                break
+            stop_event.wait(0.15)
+        if self._game_in_front():
+            self.shown = False
+        else:
+            self.show()
+        while not stop_event.is_set():
+            self.tick()
+            stop_event.wait(0.04)
+
+
 def clipboard_poll_loop(
     base_url: str,
     stop_event: threading.Event,
@@ -306,15 +380,13 @@ def clipboard_poll_loop(
 
 def hotkey_loop_windows(
     window: object,
-    base_url: str,
+    visibility: OverlayVisibility,
     stop_event: threading.Event,
-    *,
-    auth_token: str | None = None,
 ) -> None:
     """
     Registers:
       - Ctrl+Shift+O: toggle overlay visibility
-      - Ctrl+Shift+A: ask AI advisory sidecar for verdict on current item
+      - Ctrl+Shift+A: open Claude Desktop with the current item
     """
     if sys.platform != "win32":
         return
@@ -336,34 +408,51 @@ def hotkey_loop_windows(
     if not has_toggle and not has_ai:
         return
 
-    visible = True
     msg = wintypes.MSG()
     PM_REMOVE = 0x0001
     try:
         while not stop_event.is_set():
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
                 if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_TOGGLE_ID:
-                    visible = not visible
+                    visibility.toggle()
+                elif msg.message == WM_HOTKEY and msg.wParam == HOTKEY_AI_ID:
                     try:
-                        if visible:
-                            window.show()  # type: ignore[attr-defined]
-                        else:
-                            window.hide()  # type: ignore[attr-defined]
+                        window.evaluate_js("document.getElementById('askAiBtn').click()")  # type: ignore[attr-defined]
                     except Exception:
                         pass
-                elif msg.message == WM_HOTKEY and msg.wParam == HOTKEY_AI_ID:
-                    threading.Thread(
-                        target=post_ai_advise,
-                        args=(base_url,),
-                        kwargs={"auth_token": auth_token},
-                        daemon=True,
-                    ).start()
             stop_event.wait(0.08)
     finally:
         if has_toggle:
             user32.UnregisterHotKey(None, HOTKEY_TOGGLE_ID)
         if has_ai:
             user32.UnregisterHotKey(None, HOTKEY_AI_ID)
+
+
+class PageApi:
+    """Functions the HUD page can call."""
+
+    def __init__(self, visibility: OverlayVisibility | None) -> None:
+        self._visibility = visibility
+
+    def can_hide(self) -> bool:
+        return self._visibility is not None
+
+    def hide(self) -> None:
+        if self._visibility:
+            self._visibility.hide()
+
+    def set_pinned(self, pinned: bool) -> None:
+        if self._visibility:
+            self._visibility.pinned = bool(pinned)
+
+    def open_claude(self, url: str) -> bool:
+        if sys.platform != "win32" or not str(url).startswith("claude://code/new?"):
+            return False
+        try:
+            os.startfile(url)
+            return True
+        except OSError:
+            return False
 
 
 def main() -> int:
@@ -406,6 +495,9 @@ def main() -> int:
     width = min(args.width, 360) if args.mini_hud else args.width
     height = min(args.height, 260) if args.mini_hud else args.height
 
+    # The mini-HUD lets clicks through and follows the cursor, so it stays up.
+    visibility = OverlayVisibility(window_title) if sys.platform == "win32" and not args.mini_hud else None
+
     window = webview.create_window(
         window_title,
         url=f"{args.url}?token={auth_token}" if auth_token and "token=" not in args.url else args.url,
@@ -417,6 +509,9 @@ def main() -> int:
         on_top=True,
         easy_drag=False,
         background_color="#17211f",
+        js_api=PageApi(visibility),
+        # Starting it during a fight must not cover the game; `run` decides when to show it.
+        hidden=visibility is not None,
     )
 
     forward_kwargs: dict[str, object] = {
@@ -427,7 +522,10 @@ def main() -> int:
         "build_path": build_path,
     }
 
-    def on_item_mini_hud() -> None:
+    def on_item() -> None:
+        if visibility:
+            visibility.show()
+            return
         if not args.mini_hud or sys.platform != "win32":
             return
         hwnd = _find_overlay_hwnd(window_title)
@@ -445,20 +543,22 @@ def main() -> int:
                     stop_event.wait(0.15)
             threading.Thread(target=apply_mini_style, daemon=True).start()
 
+        if visibility:
+            threading.Thread(target=visibility.run, args=(stop_event,), daemon=True).start()
+
         if sys.platform == "win32" and not args.no_clipboard:
             t_clip = threading.Thread(
                 target=clipboard_poll_loop,
                 args=(args.url, stop_event),
-                kwargs={"on_item": on_item_mini_hud, "forward_kwargs": forward_kwargs},
+                kwargs={"on_item": on_item, "forward_kwargs": forward_kwargs},
                 daemon=True,
             )
             t_clip.start()
 
-        if sys.platform == "win32" and not args.no_hotkey:
+        if visibility and not args.no_hotkey:
             t_key = threading.Thread(
                 target=hotkey_loop_windows,
-                args=(window, args.url, stop_event),
-                kwargs={"auth_token": auth_token},
+                args=(window, visibility, stop_event),
                 daemon=True,
             )
             t_key.start()

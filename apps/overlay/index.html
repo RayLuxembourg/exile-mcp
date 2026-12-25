@@ -46,6 +46,7 @@
     .dot.err { background: var(--bad); }
     .bar-btn { min-height: 28px; padding: 2px 9px; border: 0; border-radius: 4px; background: transparent; }
     .bar-btn:hover, .bar-btn[aria-expanded="true"] { background: var(--line); }
+    .bar-btn[aria-pressed="true"] { background: var(--copper); color: var(--ground); }
 
     .busy { height: 2px; background: var(--copper); transform-origin: left; animation: fill 6s ease-out forwards; }
     @keyframes fill { from { transform: scaleX(0); } to { transform: scaleX(0.92); } }
@@ -129,8 +130,66 @@
     .steps li { counter-increment: s; position: relative; padding: 0 0 16px 36px; }
     .steps li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 23px; height: 23px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line); text-align: center; font: 500 13px/22px var(--display); }
     .steps li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: 26px; bottom: 5px; width: 1px; background: var(--line); }
+    .tier { padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; font: 500 12px/17px var(--display); white-space: nowrap; }
+    .tier.Regular { color: var(--normal); }
+    .tier.Greater { color: var(--magic); }
+    .tier.Perfect { color: var(--rare); }
+    .tier.Ancient { color: var(--unique); }
+    .ic { flex: none; width: 26px; height: 26px; object-fit: contain; }
+    .ic.none { width: 12px; height: 12px; margin: 7px; border: 1px solid var(--muted); transform: rotate(45deg); }
+    .use { display: grid; gap: 4px; }
+    .use .cur { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+    .use .cur b { font-weight: 600; }
+    .use .cur small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; }
+    .use .cur .tier { margin-left: 6px; }
+    .use .then { color: var(--muted); font-size: 12px; padding-left: 34px; }
+    .map { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; margin-top: 8px; }
+    .map h3 { margin: 0 0 4px; font: 500 13px/1.4 var(--display); color: var(--muted); }
+    .map .slot { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.35; }
+    .mark { flex: none; display: inline-grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; border: 1px solid var(--copper); color: var(--copper); font: 500 12px/1 var(--display); }
+    .mark.locked { border-color: var(--verdigris); background: var(--verdigris); color: var(--ground); }
+    .mark.none { border-style: dashed; border-color: var(--muted); color: var(--muted); }
+    .pips { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .pips i { width: 17px; height: 17px; border-radius: 3px; border: 1px solid var(--line); display: inline-grid; place-items: center; }
+    .pips i + span, .pips span + i { margin-left: 4px; }
+    .pips span + i + i { margin-left: 0; }
+    .pips .s-done { background: var(--muted); border-color: var(--muted); }
+    .pips .s-now { background: var(--copper); border-color: var(--copper); }
+    .pips .s-locked { background: var(--verdigris); border-color: var(--verdigris); color: var(--ground); }
+    .pips .s-hidden { border-color: var(--copper); background: repeating-linear-gradient(45deg, var(--copper) 0 2px, transparent 2px 5px); }
+    .pips .s-junk { border-color: var(--bad); background: linear-gradient(45deg, transparent 45%, var(--bad) 45% 55%, transparent 55%); }
+    .pips .s-empty { border-style: dashed; }
+    .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 0 0; }
+    .key .pips { margin: 0; gap: 6px; }
+    .keep { margin: 7px 0 0; padding: 0; list-style: none; font-size: 14px; }
+    .steps .keep li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; counter-increment: none; color: var(--copper); }
+    .steps .keep li::before, .steps .keep li::after { content: none; }
+    .keep .odds { flex: none; color: var(--muted); font: 500 13px/1.5 var(--display); }
+    .miss { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 8px; font-size: 13px; }
+    .miss .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; min-height: 26px; border: 1px solid var(--line); border-radius: 13px; background: var(--raised); }
+    .miss .chip .ic { width: 18px; height: 18px; }
+    .miss .chip .ic.none { width: 8px; height: 8px; margin: 5px; }
+    .miss .move { display: inline-flex; align-items: center; gap: 4px; }
+    .miss .n { color: var(--muted); font: 500 12px/1 var(--display); }
+    .miss .loop { display: inline-flex; color: var(--muted); }
+    .miss .chip.risky { border-color: var(--worse); }
+    .miss .chip.restart { border-color: var(--bad); color: var(--bad); }
+    .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; font-size: 13px; }
+    .rules > div { display: flex; gap: 9px; padding: 8px 10px; border-radius: 4px; background: var(--raised); border-left: 3px solid var(--good); }
+    .rules > div.restart { border-color: var(--bad); }
+    .rules svg { flex: none; margin-top: 2px; color: var(--good); }
+    .rules .restart svg { color: var(--bad); }
+    .rules b { display: block; font-weight: 600; }
+    .pips .ring { border-color: var(--worse); border-radius: 9px; }
+    .steps .spend.most { color: var(--copper); }
+    .steps .spend .share { display: block; width: 64px; height: 4px; margin: 5px 0 0 auto; border-radius: 2px; background: linear-gradient(to left, currentColor var(--part), var(--line) var(--part)); }
+    .odds-all { margin-top: 3px; font-size: 13px; }
+    .odds-all b { font: 500 14px/1.4 var(--display); }
+    .selfmade { margin-top: 8px; font-size: 13px; }
+    .selfmade .use { margin: 8px 0; }
+    .selfmade p { margin: 6px 0; }
     .steps .do { font-weight: 600; }
-    .steps .spend { float: right; margin-left: 12px; font: 500 14px/1.4 var(--display); }
+    .steps .spend { text-align: right; float: right; margin-left: 12px; font: 500 14px/1.4 var(--display); }
 
     .in-settings #view, .in-settings .dock { display: none; }
     .dock { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--raised); }
@@ -158,8 +217,9 @@
     <div class="topbar pywebview-drag-region">
       <span id="connDot" class="dot" title="Connection to the local server"></span>
       <span id="placeText" class="place">Waiting for the game</span>
-      <button id="askAiBtn" class="bar-btn" type="button" title="Ctrl+Shift+A">Ask AI</button>
+      <button id="askAiBtn" class="bar-btn" type="button" title="Opens Claude Desktop with this item (Ctrl+Shift+A)">Ask Claude</button>
       <button id="settingsBtn" class="bar-btn" type="button" aria-expanded="false" aria-controls="settings">Settings</button>
+      <button id="pinBtn" class="bar-btn" type="button" aria-pressed="false" title="Keep the panel open while you click in the game" hidden>Pin</button>
       <button id="collapseBtn" class="bar-btn" type="button" title="Hide or show the panel (`)">Hide</button>
     </div>
     <div id="busy" class="busy" role="status" aria-label="Checking prices" hidden></div>
@@ -575,11 +635,20 @@
         render();
       }
 
+      const SVG = {
+        lock: '<svg width="11" height="12" viewBox="0 0 11 12" aria-hidden="true"><path d="M2.6 5V3.6a2.9 2.9 0 0 1 5.8 0V5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="1" y="5" width="9" height="6.4" rx="1.2" fill="currentColor"/></svg>',
+        again: '<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 1.8v3.4H9.6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+        back: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2v12M14 8H6m3.4-3.6L5.8 8l3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+      };
+      const SLOT = { locked: "locked, never lost", done: "finished, a miss can still take it", now: "added in this step", hidden: "hidden until you reveal it at the Well of Souls", junk: "unwanted modifier", empty: "free" };
+      const pip = (s) => `<i class="s-${s}" title="${SLOT[s]}">${s === "locked" ? SVG.lock : ""}</i>`;
+      const oneIn = (pct) => (pct >= 100 ? "always" : pct >= 67 ? `${Math.round(pct)}%` : `1 in ${100 / pct < 3 ? tidy(100 / pct) : Math.round(100 / pct)}`);
+
       function craftView() {
         const r = recipe;
         if (r.loading) { view.innerHTML = `${itemHead()}<section class="block"><h2>How to craft it</h2><p class="quiet">Looking up the base and working out the cheapest steps. This takes a few seconds.</p></section>`; return; }
         if (r.error) { view.innerHTML = `${itemHead()}<section class="block"><h2>How to craft it</h2><p>${esc(r.error)}</p></section>`; return; }
-        const { base, options, baseOffer, left_out: left, quality, livePrices } = r.result;
+        const { base, options, baseOffer, left_out: left, quality, livePrices, lock, base_skills: skills, icons } = r.result;
         const usable = options.filter((o) => o.reachable);
         if (!usable.length) {
           view.innerHTML = `${itemHead()}<section class="block"><h2>No reliable recipe</h2><p>${esc(options[0]?.why_not || "None of its modifiers can be planned.")}</p></section>`;
@@ -590,26 +659,64 @@
         const cheaperToBuy = buy && buy.div < o.average_div;
         const advice = buy ? `${buy.text.charAt(0).toUpperCase() + buy.text.slice(1)} asks ${money(buy.div)}. Crafting averages ${money(o.average_div)}.` : "";
         const names = { exact: "Same rolls as yours", budget: "Lower rolls" };
+        const icon = (name) => (icons[name] ? `<img class="ic" src="${esc(icons[name])}" alt="">` : '<span class="ic none"></span>');
+        const tier = (c) => (c.tier ? `<span class="tier ${c.tier}">${c.tier}</span>` : "");
+        const cur = (c, extra = "") => {
+          const note = [c.effect, c.min_level ? `only level ${c.min_level}+ modifiers` : c.tier === "Regular" ? "any modifier level" : "", extra].filter(Boolean).join(", ");
+          return `<div class="cur">${icon(c.name)}<div><b>${esc(c.name)}</b>${tier(c)}${note ? `<small>${esc(note)}</small>` : ""}</div></div>`;
+        };
+        const missChip = (m) => {
+          if (m.kind === "restart") return `<span class="chip restart">${SVG.back}Back to step 1</span>`;
+          if (!m.use.length) return `<span class="chip ${m.risky ? "risky" : ""}">${SVG.again}Same again</span>`;
+          return `<span class="chip ${m.risky ? "risky" : ""}" title="${esc(m.use.map((c) => c.effect).filter(Boolean).join(", "))}">${m.use.map((c) => `${icon(c.name)}${esc(c.name)}${c.min_level ? `<span class="tier ${c.tier}">level ${c.min_level}+</span>` : c.tier === "Regular" ? tier(c) : ""}`).join(" + ")}</span>`;
+        };
+        const stepNo = (i) => i + 2;
+        const restarts = o.steps.flatMap((s, i) => (s.misses.some((m) => m.kind === "restart") ? [stepNo(i)] : []));
         const steps = o.steps.map((s) => {
-          const tries = s.chance_pct < 100 ? 100 / s.chance_pct : 1;
-          const cost = s.cost_per_try_div == null ? "price unknown" : s.cost_per_try_div === 0 ? "costs next to nothing" : `${money(s.cost_per_try_div)} each`;
-          return `<li>${s.spend_div != null ? `<span class="spend">${esc(money(s.spend_div))}</span>` : ""}<div class="do">${esc(s.use)}</div>${s.goal ? `<div class="goal">${esc(s.goal)}</div>` : ""}
-            <div class="quiet small">${s.chance_pct >= 100 ? "Always works" : `${tidy(s.chance_pct)}% chance, ${tries < 1.5 ? "usually the first try" : `about ${Math.round(tries)} tries`}`}, ${cost}</div>
-            ${s.if_miss ? `<div class="quiet small">If it misses: ${esc(s.if_miss.charAt(0).toLowerCase() + s.if_miss.slice(1))}</div>` : ""}</li>`;
+          const cost = s.cost_per_try_div == null ? "price unknown" : `${s.cost_per_try_div < 0.01 ? "under 0.01 div" : money(s.cost_per_try_div)} a try`;
+          const part = Math.round((s.spend_div / o.average_div) * 100);
+          const loops = !s.misses.some((m) => m.kind === "restart");
+          return `<li>${s.spend_div != null ? `<span class="spend ${part >= 33 ? "most" : ""}" title="${part}% of the total">${s.spend_div < 0.01 ? "under 0.01" : tidy(s.spend_div)} div<span class="share" style="--part: ${part}%"></span></span>` : ""}
+            <div class="use">${s.use.map((click) => click.map((c) => cur(c)).join("")).join('<div class="then">then</div>')}</div>
+            ${s.keep.length ? `<ul class="keep" aria-label="${s.keep.length > 1 ? "Keep it if you get any of these" : "Keep it if you get this"}">${s.keep.map((k) => `<li><span>${esc(k.mod)}</span>${s.keep.length > 1 ? `<span class="odds">${oneIn(k.chance_pct)}</span>` : ""}</li>`).join("")}</ul>` : ""}
+            <div class="odds-all"><b>${s.chance_pct >= 100 ? "Always works" : `${oneIn(s.chance_pct)}${s.keep.length > 1 ? " to get any of these" : ""}`}</b><span class="quiet">, ${esc(cost)}</span></div>
+            ${s.misses.length ? `<div class="miss"><span class="quiet">Missed?</span>${s.misses.slice(0, 3).map((m, i, all) => `<span class="move">${all.length > 1 ? `<span class="n">${i + 1}</span>` : ""}${missChip(m)}</span>`).join("")}${loops ? `<span class="loop" title="Repeat until it hits">${SVG.again}</span>` : ""}</div>` : ""}
+            <div class="pips" role="img" aria-label="Slots after this step. Prefixes: ${s.slots.prefixes.map((x) => SLOT[x]).join("; ")}. Suffixes: ${s.slots.suffixes.map((x) => SLOT[x]).join("; ")}"><span>Prefixes</span>${s.slots.prefixes.map(pip).join("")}<span>Suffixes</span>${s.slots.suffixes.map(pip).join("")}</div></li>`;
         });
+        const slotRow = (m) => `<div class="slot"><span class="mark ${m.step != null ? "" : m.locked ? "locked" : "none"}" title="${m.step != null ? `Added in step ${stepNo(m.step)}` : m.locked ? "Locked on the base" : ""}">${m.step != null ? stepNo(m.step) : m.locked ? SVG.lock : ""}</span><span>${esc(m.line)}</span></div>`;
         const fr = base.fractured;
+        const mods = o.mods.map((m) => ({ ...m, locked: m.step == null && Boolean(fr) }));
+        const column = (side, title) => `<div><h3>${title}</h3>${mods.filter((m) => m.side === side).sort((a, b) => (a.step ?? -1) - (b.step ?? -1)).map(slotRow).join("")}</div>`;
+        const risky = o.steps.some((s) => s.misses.some((m) => m.risky));
+        const states = new Set(o.steps.flatMap((s) => [...s.slots.prefixes, ...s.slots.suffixes]));
+        const key = { locked: "locked for good", now: "added now", done: "finished, can be lost", hidden: "reveal at the Well of Souls", junk: "unwanted", empty: "free" };
+        const lockHelp = !lock ? "" : `<details class="selfmade"><summary>Make the ${lock.kind === "bloodmark" ? "Bloodforged" : "locked"} modifier yourself</summary>
+              <div class="use">${lock.tools.map((t) => cur(t, t.price_div != null ? `${money(t.price_div)} each` : "")).join("")}</div>
+              <p>${lock.kind === "bloodmark"
+                ? "Use the Bloodvial on a suffix. The Bloodmark only holds the place until you reforge at Varric's Reforging Bench, then it becomes a random Bloodforged modifier, locked for good."
+                : `The Fracturing Orb needs four modifiers on the item and locks one at random.${lock.tools.length > 1 ? " A Forgemark holds the place of a modifier until you reforge at Varric's Reforging Bench, then it becomes a random one, locked for good." : ""}`}</p>
+              <p class="quiet">Each item can be reforged once, so a wrong result means a new base. The odds of one exact modifier are not published${baseOffer.div != null ? `, so compare with ${money(baseOffer.div)} for one that already has it` : ""}.</p></details>`;
         view.innerHTML = `${itemHead()}
           <div class="choice">${usable.map((x, i) => `<button type="button" data-option="${i}" aria-pressed="${x === o}">${names[x.kind]}<strong>${esc(money(x.average_div))}</strong><span class="quiet small">on average, ${esc(money(x.unlucky_div))} if unlucky</span></button>`).join("")}</div>
           ${advice ? `<div class="verdict act ${cheaperToBuy ? "" : "craft"}"><b>${cheaperToBuy ? "Buy it instead" : "Worth crafting"}</b>${esc(advice)}</div>` : ""}
+          <section class="block"><h2>What each step adds</h2>
+            <div class="map">${column("prefix", "Prefixes")}${column("suffix", "Suffixes")}</div>
+          </section>
+          <div class="rules">
+            <div>${SVG.again}<span><b>${restarts.length ? "Most misses" : "A miss"}</b>Fix it on the same item</span></div>
+            <div class="restart">${SVG.back}<span><b>${restarts.length ? `A miss in step ${restarts.join(" or ")}, or corrupted` : "Corrupted item"}</b>Back to step 1, buy a new base</span></div>
+          </div>
+          <div class="key">${Object.entries(key).filter(([s]) => states.has(s)).map(([s, text]) => `<span class="pips">${pip(s)}${text}</span>`).join("")}${risky ? '<span class="pips"><i class="ring"></i>can take a finished modifier, redo its step</span>' : ""}</div>
           <ol class="steps">
-            <li>${baseOffer.div != null ? `<span class="spend">${esc(money(baseOffer.div))}</span>` : ""}<div class="do">Buy a ${esc(base.name)}, item level ${base.ilvl} or higher${fr ? "" : ", normal rarity"}</div>
-              ${fr ? `<div class="goal">${esc(fr.line.replace(/\d+(?:\.\d+)?/, String(fr.min)))} or better, fractured</div>` : ""}
-              <div class="quiet small">${baseOffer.div != null ? "" : baseOffer.error ? "The trade site did not answer, so the base is not in the total. " : "None on sale right now, so the base is not in the total. "}${fr ? "Fewer other modifiers is better. " : ""}${link(baseOffer.tradeUrl, "Find one")}</div></li>
+            <li>${baseOffer.div != null ? `<span class="spend">${esc(money(baseOffer.div))}</span>` : ""}<div class="do">Buy a ${esc(base.name)}</div>
+              ${fr ? `<div class="goal">${SVG.lock} ${esc(fr.min != null ? `${fr.line.replace(/\d+(?:\.\d+)?/, String(fr.min))} or better` : fr.line)}, fractured</div>` : ""}
+              <div class="quiet small">Item level ${base.ilvl} or higher, ${fr ? "as few other modifiers as possible" : "normal rarity"}${skills.length ? `, granting ${esc(skills.join(" and "))}` : ""}. ${baseOffer.div != null ? "" : baseOffer.error ? "The trade site did not answer, so the base is not in the total. " : "None on sale right now, so the base is not in the total. "}${link(baseOffer.tradeUrl, "Find one")}</div>
+              ${lockHelp}</li>
             ${steps.join("")}
             ${quality ? `<li><div class="do">Bring quality to ${quality.percent}% with ${esc(quality.type)} catalysts</div><div class="quiet small">Your item's rolls include this quality.</div></li>` : ""}
           </ol>
           ${left.length ? `<p class="quiet">Not in this recipe: ${esc(left.join(", "))}.</p>` : ""}
-          <p class="quiet small">The figure on the right is the average for the whole step. A miss can cost you a modifier you already had, so steps repeat; those repeats are included. Four of five tries stay under the unlucky figure.${livePrices ? "" : " Live currency prices are unavailable, so these use stored ones."}</p>`;
+          <p class="quiet small">Prices on the right are averages for the whole step, repeats included. If another modifier on the list lands first, keep it and do the rest in any order. One craft in five costs more than the unlucky figure.${livePrices ? "" : " Live currency prices are unavailable, so these use stored ones."}</p>`;
       }
 
       /* ---------- shared ---------- */
@@ -619,7 +726,7 @@
         const craft = canCraft();
         show(dock, Boolean(data && (craft || trade)));
         dock.innerHTML = mode === "craft"
-          ? `<button id="backBtn" class="btn main" type="button">Back to the price</button>`
+          ? `<button id="backBtn" class="btn" type="button">Back to the price</button>`
           : `${craft ? `<button id="craftBtn" class="btn main" type="button">How to craft this</button>` : ""}${link(trade, "Open trade site", "btn")}`;
         if ($("craftBtn")) $("craftBtn").onclick = openCraft;
         if ($("backBtn")) $("backBtn").onclick = () => { mode = "price"; render(); };
@@ -672,19 +779,21 @@
         }
       }
 
-      async function askAiAdvice() {
+      /** Opens a Claude Code session in the desktop app with the item filled in; nothing is sent until the player sends it. */
+      function askClaude() {
         showError("");
-        askAiBtn.disabled = true;
-        askAiBtn.textContent = "Asking…";
-        try {
-          renderAiVerdict((await post("/api/ai/advise", {})).verdict);
-          aiCard.scrollIntoView({ block: "nearest" });
-        } catch (err) {
-          showError(err instanceof Error ? err.message : String(err));
-        } finally {
-          askAiBtn.disabled = false;
-          askAiBtn.textContent = "Ask AI";
-        }
+        if (!data?.item?.raw) return showError("Copy an item first, then ask Claude about it.");
+        const comps = data.liveComps?.comparison;
+        const plan = recipe.result?.options?.filter((o) => o.reachable) || [];
+        const prompt = [
+          mode === "craft" ? "Help me craft this Path of Exile 2 item. Use the exile-mcp tools." : "What is this Path of Exile 2 item worth, and should I keep, sell or craft on it? Use the exile-mcp tools.",
+          data.item.raw.trim(),
+          comps ? `The overlay's price check: ${comps.summary}` : "",
+          mode === "craft" && plan.length ? `The overlay's recipe estimate: ${plan.map((o) => `${o.kind === "exact" ? "same rolls" : "lower rolls"} ${money(o.average_div)} on average`).join(", ")}.` : "",
+        ].filter(Boolean).join("\n\n");
+        const url = `claude://code/new?q=${encodeURIComponent(prompt.slice(0, 12000))}`;
+        if (window.pywebview?.api?.open_claude) window.pywebview.api.open_claude(url).then((ok) => { if (!ok) showError("Claude Desktop did not open. Check that it is installed."); });
+        else location.href = url;
       }
 
       function applyGfnMode() {
@@ -731,11 +840,28 @@
           showError(err instanceof Error ? err.message : String(err));
         }
       });
-      askAiBtn.addEventListener("click", askAiAdvice);
+      askAiBtn.addEventListener("click", askClaude);
       settingsBtn.addEventListener("click", () => openSettings(settings.hidden));
       $("inspectBtn").addEventListener("click", () => inspectRawText(rawInput.value));
       const toggleCollapse = () => { collapseBtn.textContent = hud.classList.toggle("collapsed") ? "Show" : "Hide"; };
-      collapseBtn.addEventListener("click", toggleCollapse);
+      const desktop = () => window.pywebview?.api;
+      const putAway = () => (canHide ? desktop().hide() : toggleCollapse());
+      let canHide = false;
+      collapseBtn.addEventListener("click", putAway);
+      const pinBtn = $("pinBtn");
+      const setPinned = (on) => {
+        pinBtn.setAttribute("aria-pressed", String(on));
+        pinBtn.textContent = on ? "Pinned" : "Pin";
+        desktop().set_pinned(on);
+      };
+      pinBtn.addEventListener("click", () => setPinned(pinBtn.getAttribute("aria-pressed") !== "true"));
+      const onDesktop = async () => {
+        canHide = Boolean(await desktop()?.can_hide?.());
+        show(pinBtn, canHide);
+        if (canHide) collapseBtn.title = "Put the panel away. Copy an item or press Ctrl+Shift+O to bring it back.";
+      };
+      window.addEventListener("pywebviewready", onDesktop);
+      if (desktop()) onDesktop();
 
       view.addEventListener("click", (ev) => {
         const el = ev.target.closest("[data-pick],[data-step],[data-option]");
@@ -770,7 +896,7 @@
       document.addEventListener("click", (ev) => { if (!ev.target.closest?.("input,select,button,a,textarea,summary,[data-pick]")) focusRawInGfn(); });
       document.addEventListener("keydown", (ev) => {
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") focusRawInGfn();
-        if (ev.key === "`" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) { ev.preventDefault(); toggleCollapse(); }
+        if (ev.key === "`" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) { ev.preventDefault(); putAway(); }
       });
 
       function connectSse() {

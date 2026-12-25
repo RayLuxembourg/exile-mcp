@@ -71,7 +71,7 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 ## Reading a price
 
 - The chart shows what similar listings ask (left to right) and how many of your modifiers they match (bottom to top). A bargain sits high and to the left. Select a dot to compare that listing with your item roll by roll.
-- **How to craft this** lists the base to buy and each step. The figure beside a step is its average cost with repeats included.
+- **How to craft this** lists the base to buy and each step: the currency with its tier, the rolls to keep, what to do after a miss, and the item's six slots once the step is done. A red marker means a miss sends you back to step 1. The figure beside a step is its average cost with repeats included.
 
 ## Hotkeys & Controls
 
@@ -79,8 +79,12 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 |---|---|
 | `Ctrl+C` / `Ctrl+Alt+C` (in PoE 2) | Copies item tooltip; the Windows launcher forwards it automatically to `127.0.0.1:4320/api/inspect` |
 | `Ctrl+V` (in browser HUD) | Inspects pasted item immediately |
+| `Ctrl+C` on an item | Bring the HUD up, without taking the keyboard from the game |
+| Click in the game, `Esc`, or switch apps | Put the HUD away |
+| **Pin** (Windows launcher) | Keep the HUD up while you click in the game; it still leaves and returns with the game when you switch apps |
 | `Ctrl+Shift+O` (Windows launcher) | Show / hide the overlay window |
-| `` ` `` (backtick, when HUD focused) or **Hide** button | Collapse / expand the HUD to a compact zone/level bar |
+| `Ctrl+Shift+A` or **Ask Claude** | Open Claude Desktop with the current item filled in; nothing is sent until you send it |
+| `` ` `` (backtick, when HUD focused) or **Hide** button | Put the HUD away; in a browser, collapse it to a compact bar |
 
 ## Environment Variables & Integration
 

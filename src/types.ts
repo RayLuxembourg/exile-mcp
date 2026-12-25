@@ -182,6 +182,8 @@ export interface CraftPlanInput {
   seed?: number;
   includeEssences?: boolean;
   includeForgemarks?: boolean;
+  /** Adds item states and miss paths to each step. */
+  includeGuide?: boolean;
   forgemarkConfig?: ForgemarkConfig;
   serleTriumph?: boolean;
   astridCreativityEnabled?: boolean;

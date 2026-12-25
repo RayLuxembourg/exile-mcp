@@ -17,7 +17,7 @@ import { engineStatus } from "../pob/engine.js";
 import { listLocalPobBuilds, readLocalPobBuild, type LocalPobBuildEntry } from "../pob/localDiscovery.js";
 import { simulateMapClear, type MapClearResult } from "../pob/mapClear.js";
 import { parsePobBuild, type ParsedPobBuild } from "../pob/parser.js";
-import { fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
+import { fetchCurrencyIcons, fetchExchangeRates, fetchMarkPrices, type ExchangeRates } from "../trade/exchange.js";
 import { searchTrade2, type Trade2ItemPrice } from "../trade/search.js";
 import { DEFAULT_POE2_LEAGUE } from "../trade/url.js";
 import type { ModPoolSpec } from "../types.js";
@@ -807,6 +807,8 @@ export interface OverlayCraftResponse extends ItemRecipe {
   baseOffer: { div: number | null; count: number; tradeUrl: string | null; error?: string };
   /** False when the currency prices are defaults, not today's. */
   livePrices: boolean;
+  /** Picture of each currency in the steps, by name. */
+  icons: Record<string, string>;
 }
 
 type BaseOffer = { prices: Array<Trade2ItemPrice | null>; tradeUrl: string | null };
@@ -821,7 +823,7 @@ async function searchRecipeBase(base: RecipeBase, league: string): Promise<BaseO
       corrupted: false,
       sort: "price_asc",
       limit: 5,
-      ...(base.fractured ? { rarity: "rare", fractured: true, stats: [{ text: `${base.fractured.line} (fractured)`, min: base.fractured.min }] } : { rarity: "normal" }),
+      ...(base.fractured ? { rarity: "rare", fractured: true, stats: [{ text: `${base.fractured.line} (fractured)`, ...(base.fractured.min != null ? { min: base.fractured.min } : {}) }] } : { rarity: "normal" }),
     },
     { defaultLeague: league },
   );
@@ -848,8 +850,11 @@ async function craftRecipeForItem(
     throw new BadRequestError("Only rare gear can be planned. Copy a rare weapon, armour piece, jewel or accessory.");
   }
   const base = recipeBase(item, pool);
-  const [live, offer] = await Promise.all([
+  const online = !deps.craftPrices;
+  const [live, marks, allIcons, offer] = await Promise.all([
     (deps.craftPrices ?? fetchLiveCraftPrices)(league).catch(() => null),
+    online ? fetchMarkPrices(league).catch(() => ({})) : {},
+    online ? fetchCurrencyIcons().catch(() => ({})) : {},
     (deps.searchBase ?? searchRecipeBase)(base, league).catch((err: unknown) => ({
       prices: [],
       tradeUrl: null,
@@ -862,10 +867,14 @@ async function craftRecipeForItem(
   const asks = offer.prices.flatMap((p) => priceInDiv(p, exPerDiv, rates?.chaosPerDivine) ?? []).sort((a, b) => a - b);
   // The very first ask is often bait; the middle of the cheapest three is what you can really buy.
   const baseDiv = asks.length > 0 ? Math.round(asks[Math.min(1, asks.length - 1)]! * 100) / 100 : null;
+  const recipe = buildItemRecipe({ item, pool, prices, essencePrices, exPerDiv, baseDiv, markPrices: marks });
+  const used = [...recipe.options.flatMap((o) => o.steps.flatMap((s) => [...s.use.flat(), ...s.misses.flatMap((m) => m.use)])), ...(recipe.lock?.tools ?? [])];
+  const icons = Object.fromEntries(used.flatMap(({ name }) => ((allIcons as Record<string, string>)[name.toLowerCase()] ? [[name, (allIcons as Record<string, string>)[name.toLowerCase()]!]] : [])));
   return {
     ok: true,
     league,
-    ...buildItemRecipe({ item, pool, prices, essencePrices, exPerDiv, baseDiv }),
+    ...recipe,
+    icons,
     baseOffer: { div: baseDiv, count: asks.length, tradeUrl: offer.tradeUrl, ..."error" in offer ? { error: String(offer.error) } : {} },
     livePrices: live != null,
   };
