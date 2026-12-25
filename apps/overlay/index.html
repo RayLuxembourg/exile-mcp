@@ -441,11 +441,12 @@
           const closest = live.comparison.listings[live.comparison.closest];
           const lacks = closest.rolls.filter((r) => r.state === "missing").map((r) => r.mod);
           const short = (mods) => `${mods.slice(0, 2).map(plainMod).join(" and ")}${mods.length > 2 ? ` and ${mods.length - 2} more` : ""}`;
+          const equals = live.comparison.listings.filter((l) => l.kind === "as_good");
           return {
-            lead: live.comparison?.listings.some((l) => l.matched === l.total) ? "Sell it for about" : "Nobody sells one like it. Estimated price",
+            lead: equals.length ? "Sell it for about" : "Nobody sells one like it. Estimated price",
             figure: cheap ? `${span(Math.round(est.lowDiv * rate), Math.round(est.highDiv * rate))} chaos` : `${span(est.lowDiv, est.highDiv)} div`,
             under: [
-              `The closest one asks ${money(closest.div)}${closest.extras.length ? ` and has ${short(closest.extras)}${lacks.length ? ` instead of ${short(lacks)}` : ""}` : lacks.length ? ` and has no ${short(lacks)}` : ""}.`,
+              equals.length ? `${equals.length === 1 ? "Only one as good is on sale, asking" : "Only two as good are on sale, the cheaper for"} ${money(equals[0].div)}. That proves little, so this follows the slightly weaker ones.` : `The closest one asks ${money(closest.div)}${closest.extras.length ? ` and has ${short(closest.extras)}${lacks.length ? ` instead of ${short(lacks)}` : ""}` : lacks.length ? ` and has no ${short(lacks)}` : ""}.`,
               `Start near ${money(est.highDiv)} and lower it if nobody asks. Worked out from ${plural(est.learnedFrom, "similar listing")}.`,
             ],
             warn: est.solid ? "" : "Rough estimate: even the closest ones miss a lot of what yours has.",

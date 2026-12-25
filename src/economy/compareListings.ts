@@ -298,7 +298,9 @@ export function estimateUnlisted(
   const asks = points.slice(0, PRICED_FROM).map((p) => Math.exp(p.price + (Math.log(stepUp) / step) * (1 - p.share))).sort((a, b) => a - b);
   const round = (n: number) => Number(n.toPrecision(2));
   // The cheapest offers sell first, so the range runs from there up to the typical ask, not beyond it.
-  const highDiv = Math.min(quantile(asks, 0.5), ...asGood);
+  const beaten = listings.filter((l) => l.kind === "close" && l.extras.length === 0).map((l) => l.div);
+  // Never below what close ones ask that the item beats outright, never above one that is just as good.
+  const highDiv = Math.min(Math.max(quantile(asks, 0.5), beaten.length > 0 ? median(beaten) : 0), ...asGood);
   const solid = listings.filter((l) => l.kind === "close").length >= MIN_LEARN_LISTINGS;
   const spread = solid ? 1 : Math.sqrt(stepUp);
   return {
@@ -341,7 +343,9 @@ export function compareListings(
         summary: `The ${divText(best.div)} one matches or beats every roll, and others like it start around ${divText(cheapRival)}. Message the seller first: some cheap asks are never honoured.`,
       };
     }
-    return { ...result, verdict: "no_bargain", summary: `The cheapest one at least as good asks ${divText(best.div)}, in line with the others.` };
+    return { ...result, verdict: "no_bargain", summary: rivals.length > 0
+        ? `The cheapest one at least as good asks ${divText(best.div)}, in line with the others.`
+        : `Only one on sale is at least as good, and it asks ${divText(best.div)}.` };
   }
 
   const cheap = shown.find((l) => l.kind === "close" && l.div < nearest.div) ?? shown[0]!;
