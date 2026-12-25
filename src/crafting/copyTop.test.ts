@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { resolveBundledModPool } from "../data/pools.js";
 import { findMatchingEssences } from "../data/essences-1.0.js";
 import { computeCraftPlan } from "./mdp.js";
+import { buildItemRecipe } from "./itemRecipe.js";
+import { parsePoe2Item } from "./parser.js";
 import { finishedItemText, pickTargets, planTopOption, relaxMod, topModsForSlot } from "./copyTop.js";
 
 const pool = resolveBundledModPool("Boots")!;
@@ -68,5 +70,51 @@ describe("essence tier check", () => {
   it("does not count a mid-tier flat Life essence as T1 because a % or hybrid tier rolls lower numbers", () => {
     const res = findMatchingEssences({ itemClass: "Body Armours", target: "T1 maximum Life", pool: resolveBundledModPool("Body Armours")! });
     expect(res.exactMatches.map((m) => m.essence.name)).not.toContain("Greater Essence of the Body");
+  });
+});
+
+describe("buildItemRecipe", () => {
+  const AMULET = parsePoe2Item(`Rarity: Rare
+Corpse Choker
+Solar Amulet
+--------
+Quality (Defence Modifiers): +20% (augmented)
+--------
+Item Level: 82
+--------
++12 to Spirit (implicit)
+--------
+38% increased Critical Damage Bonus (fractured)
+56% increased maximum Energy Shield
++3 to Level of all Melee Skills
++42% to Cold Resistance
+22% increased Deflection Rating (desecrated)
+36% increased Global Armour, Evasion and Energy Shield (crafted)`);
+  const pool = resolveBundledModPool("Solar Amulet")!;
+  const recipe = buildItemRecipe({ item: AMULET, pool, exPerDiv: 315, baseDiv: 10, essencePrices: { "perfect essence of enhancement": 630 } });
+  const [exact, budget] = recipe.options;
+
+  it("starts from a base with the fracture and covers every modifier once", () => {
+    expect(recipe.base).toEqual({ name: "Solar Amulet", ilvl: 82, fractured: { line: "38% increased Critical Damage Bonus", min: 35 } });
+    expect(recipe.left_out).toEqual([]);
+    expect(exact!.reachable).toBe(true);
+    expect(exact!.steps[0]).toMatchObject({ use: "Perfect Essence of Enhancement", goal: "36% increased Global Armour, Evasion and Energy Shield", cost_per_try_div: 2 });
+    // An item holds one desecrated modifier, so only one step may add one.
+    expect(exact!.steps.filter((s) => /Collarbone|Cranium|Rib/.test(s.use))).toHaveLength(1);
+    expect(exact!.steps.map((s) => s.goal)).toContain("22% increased Deflection Rating");
+  });
+
+  it("uses plain step names and keeps skill levels in the cheaper version", () => {
+    expect(JSON.stringify(recipe.options)).not.toMatch(/remaining EV|principal hit|lvl >=|\(union\)/);
+    expect(budget!.result).toContain("+3 to Level of all Melee Skills");
+    expect(budget!.average_div!).toBeLessThan(exact!.average_div!);
+    expect(budget!.unlucky_div!).toBeGreaterThanOrEqual(budget!.average_div!);
+  });
+
+  it("shows step costs that add up to the total with the base", () => {
+    for (const option of recipe.options) {
+      const steps = option.steps.reduce((sum, s) => sum + s.spend_div!, 0);
+      expect(Math.abs(10 + steps - option.average_div!)).toBeLessThan(0.1);
+    }
   });
 });

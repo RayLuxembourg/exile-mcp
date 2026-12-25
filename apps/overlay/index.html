@@ -5,1092 +5,793 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>exile-mcp Overlay</title>
   <style>
+    /* Verdigris and copper: weathered metal behind, warm metal only for the player's own item and price. */
     :root {
-      --bg: rgba(11, 13, 19, 0.94);
-      --panel: rgba(19, 23, 33, 0.96);
-      --panel-soft: rgba(27, 32, 46, 0.85);
-      --border: rgba(200, 155, 60, 0.28);
-      --border-soft: rgba(255, 255, 255, 0.08);
-      --text: #e6e8ef;
-      --muted: #939bb0;
-      --gold: #d9a441;
-      --normal: #c8c8c8;
-      --magic: #7f9dff;
-      --rare: #f6dc74;
-      --unique: #df7738;
-      --green: #4fd18b;
-      --red: #f16c6c;
-      --cyan: #59c8e8;
-      --amber: #f5b942;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --ground: #17211f;
+      --raised: #21302c;
+      --line: #3b4e49;
+      --bone: #ece7da;
+      --muted: #a6b4af;
+      --copper: #f0a871;
+      --verdigris: #3dae8f;
+      --good: #86d8a8;
+      --worse: #ebbd66;
+      --bad: #f59a89;
+      --normal: #d5d5cf;
+      --magic: #a0b6ff;
+      --rare: #f4e08a;
+      --unique: #ee9455;
+      --display: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif;
+      --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     }
-
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; margin: 0; }
+    body { background: var(--ground); color: var(--bone); font: 13px/1.45 var(--text); overflow: hidden; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--bone); text-underline-offset: 3px; text-decoration-color: var(--muted); }
+    :focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+    ::selection { background: var(--copper); color: var(--ground); }
 
-    html, body {
-      margin: 0;
-      padding: 0;
-      background: transparent;
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 12.5px;
-      line-height: 1.4;
-      -webkit-font-smoothing: antialiased;
-    }
+    .hud { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line); }
+    .hud.collapsed .scroll, .hud.collapsed .dock { display: none; }
 
-    .hud {
-      width: 100%;
-      max-width: 440px;
-      margin: 0 auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
-      overflow: hidden;
-      backdrop-filter: blur(8px);
-    }
+    .topbar { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 14px; background: var(--raised); cursor: move; user-select: none; }
+    .place { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .place b { color: var(--bone); font-weight: 600; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+    .dot.live { background: var(--good); }
+    .no-log .dot.live { background: var(--muted); }
+    .dot.err { background: var(--bad); }
+    .bar-btn { min-height: 28px; padding: 2px 9px; border: 0; border-radius: 4px; background: transparent; }
+    .bar-btn:hover, .bar-btn[aria-expanded="true"] { background: var(--line); }
 
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 10px;
-      background: linear-gradient(180deg, rgba(28, 33, 47, 0.98), rgba(17, 21, 31, 0.98));
-      border-bottom: 1px solid var(--border-soft);
-      -webkit-app-region: drag;
-      user-select: none;
-      cursor: grab;
-    }
+    .busy { height: 2px; background: var(--copper); transform-origin: left; animation: fill 6s ease-out forwards; }
+    @keyframes fill { from { transform: scaleX(0); } to { transform: scaleX(0.92); } }
 
-    .topbar button, .topbar select, .topbar input, .no-drag {
-      -webkit-app-region: no-drag;
-    }
+    .scroll { flex: 1; overflow-y: auto; padding: 14px 16px 16px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .block h2, .settings h2 { margin: 0 0 6px; font: 600 14px/1.3 var(--text); }
+    p { margin: 0; }
+    .quiet { color: var(--muted); }
+    .small { font-size: 12px; }
 
-    .brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
-    .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--muted); flex-shrink: 0; }
-    .dot.live { background: var(--green); box-shadow: 0 0 8px rgba(79, 209, 139, 0.65); }
-    .dot.err { background: var(--red); }
+    .notice { margin-bottom: 12px; padding: 9px 11px; border-radius: 4px; background: #46261f; color: #ffd9d0; }
+    .hint { margin-bottom: 12px; padding: 9px 11px; border-radius: 4px; background: var(--raised); }
 
-    .zone-pill {
-      font-weight: 600;
-      color: var(--text);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 180px;
-    }
+    .empty { padding: 72px 12px; text-align: center; }
+    .empty h1 { margin: 0 0 8px; font: 500 23px/1.2 var(--display); }
+    kbd { font: 600 12px/1 var(--text); padding: 2px 6px; border-radius: 4px; background: var(--raised); border-bottom: 2px solid var(--line); }
 
-    .sub-pill {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--gold);
-      background: rgba(217, 164, 65, 0.12);
-      border: 1px solid rgba(217, 164, 65, 0.25);
-      border-radius: 4px;
-      padding: 1px 5px;
-      white-space: nowrap;
-    }
+    .item h1 { margin: 0; font: 500 20px/1.2 var(--display); }
+    .rarity-normal { color: var(--normal); } .rarity-magic { color: var(--magic); }
+    .rarity-rare { color: var(--rare); } .rarity-unique { color: var(--unique); }
 
-    .top-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .price { margin-top: 14px; }
+    .price .lead { color: var(--muted); }
+    .price .figure { font: 500 38px/1.08 var(--display); font-stretch: 88%; color: var(--copper); font-variant-numeric: tabular-nums; }
+    .price .figure.words { font-size: 23px; line-height: 1.25; color: var(--bone); }
+    .price .under.warn { color: var(--worse); }
+    .price .under { margin-top: 5px; color: var(--muted); }
 
-    .icon-btn {
-      appearance: none;
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--text);
-      border: 1px solid var(--border-soft);
-      border-radius: 5px;
-      padding: 2px 7px;
-      font-size: 11px;
-      cursor: pointer;
-    }
+    .verdict { margin-top: 12px; padding-left: 12px; border-left: 3px solid var(--line); }
+    .verdict.bargain { border-color: var(--good); }
+    .verdict.act { margin-top: 14px; padding: 9px 12px; border: 1px solid var(--worse); border-radius: 4px; }
+    .verdict.act b { color: var(--worse); font-size: 15px; }
+    .verdict.act.craft { border-color: var(--good); }
+    .verdict.act.craft b { color: var(--good); }
+    .verdict b { display: block; font-weight: 600; }
+    .verdict.bargain b { color: var(--good); }
 
-    .icon-btn:hover { background: rgba(217, 164, 65, 0.18); border-color: var(--border); }
-    .icon-btn.ai-btn { color: var(--cyan); border-color: rgba(89, 200, 232, 0.35); }
+    .plot { display: block; width: 100%; margin-top: 14px; overflow: visible; }
+    .plot text { font: 11px var(--text); fill: var(--muted); }
+    .plot .grid { stroke: var(--raised); }
+    .plot .axis { stroke: var(--line); }
+    .plot .par { stroke: var(--muted); stroke-dasharray: 3 4; }
+    .plot .mine { stroke: var(--copper); stroke-width: 4; stroke-linecap: round; }
+    .plot text.mine-text { fill: var(--copper); }
+    .plot .hit { fill: transparent; }
+    .plot .mark { fill: var(--verdigris); stroke: var(--ground); stroke-width: 2; }
+    .plot .as_good .mark { fill: var(--good); }
+    .plot g[role="button"] { cursor: pointer; outline: none; }
+    .plot g[role="button"]:hover .mark, .plot g[role="button"]:focus-visible .mark { stroke: var(--bone); }
+    .plot g[aria-pressed="true"] .mark { fill: var(--bone); stroke: var(--bone); }
+    .plot g[aria-pressed="true"] text { fill: var(--bone); font-weight: 600; }
 
-    .charbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 5px 10px;
-      font-size: 11px;
-      color: var(--muted);
-      background: rgba(13, 16, 24, 0.85);
-      border-bottom: 1px solid var(--border-soft);
-    }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th { font-weight: 400; color: var(--muted); text-align: right; padding: 0 0 5px 10px; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; padding-left: 0; }
+    td { padding: 5px 0 5px 10px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; vertical-align: top; }
+    td:first-child { white-space: normal; }
+    .own { color: var(--copper); }
+    .better { color: var(--good); } .lower { color: var(--worse); } .missing { color: var(--bad); }
+    .stepper { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+    .stepper button { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: transparent; }
+    .stepper button:hover { background: var(--raised); }
+    .stepper button:disabled { opacity: 0.35; cursor: default; }
+    .headrow { display: flex; align-items: center; gap: 8px; }
+    .headrow h2 { margin: 0; }
 
-    .charbar strong { color: var(--text); font-weight: 600; }
-    .death-badge { color: var(--red); font-family: var(--mono); }
-    .session-metrics { display: flex; gap: 8px; align-items: center; font-family: var(--mono); font-size: 10.5px; }
+    details.block > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+    .lines { list-style: none; margin: 6px 0 0; padding: 0; }
+    .lines li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
+    .lines li > :last-child:not(:first-child) { color: var(--muted); text-align: right; flex: none; max-width: 45%; }
 
-    .body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-    .hud.collapsed .body, .hud.collapsed .charbar { display: none; }
+    .choice { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 12px; }
+    .choice button { padding: 9px 12px; text-align: left; border: 1px solid var(--line); border-radius: 4px; background: transparent; }
+    .choice button:hover { background: var(--raised); }
+    .choice button[aria-pressed="true"] { border-color: var(--copper); background: var(--raised); }
+    .choice strong { display: block; font: 500 20px/1.25 var(--display); }
+    .choice button[aria-pressed="true"] strong { color: var(--copper); }
 
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border-soft);
-      border-radius: 8px;
-      padding: 9px 10px;
-    }
+    .steps { list-style: none; counter-reset: s; margin: 16px 0 0; padding: 0; }
+    .steps li { counter-increment: s; position: relative; padding: 0 0 16px 36px; }
+    .steps li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 23px; height: 23px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line); text-align: center; font: 500 13px/22px var(--display); }
+    .steps li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: 26px; bottom: 5px; width: 1px; background: var(--line); }
+    .steps .do { font-weight: 600; }
+    .steps .spend { float: right; margin-left: 12px; font: 500 14px/1.4 var(--display); }
 
-    .telemetry-banner {
-      background: rgba(89, 200, 232, 0.08);
-      border: 1px solid rgba(89, 200, 232, 0.28);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 11px;
-      color: var(--text);
-    }
-    .telemetry-preview {
-      margin-top: 6px;
-      padding: 6px 8px;
-      border-radius: 5px;
-      background: rgba(0, 0, 0, 0.35);
-      font-family: var(--mono);
-      font-size: 10px;
-      color: var(--muted);
-      white-space: pre-wrap;
-      overflow-x: auto;
-    }
+    .in-settings #view, .in-settings .dock { display: none; }
+    .dock { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--raised); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--bone); text-decoration: none; }
+    .btn:hover { background: var(--line); }
+    .btn.main { flex: 1; border-color: var(--copper); background: var(--copper); color: #1c1510; font-weight: 600; }
+    .btn.main:hover { background: #ffbd8a; }
+    .btn.slim { min-height: 28px; padding: 2px 10px; }
+    .btnrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 
-    .empty-state { text-align: center; padding: 14px 10px; color: var(--muted); }
-    .empty-state kbd {
-      display: inline-block;
-      padding: 1px 5px;
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--gold);
-      background: rgba(217, 164, 65, 0.12);
-      border: 1px solid rgba(217, 164, 65, 0.28);
-      border-radius: 4px;
-    }
+    .settings { display: grid; gap: 6px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .settings label { color: var(--muted); }
+    .settings label.check { color: var(--bone); display: flex; align-items: center; gap: 8px; }
+    .settings input[type="text"], .settings select, .settings textarea, .sold input { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); }
+    .settings textarea { min-height: 84px; resize: vertical; }
+    .settings input[type="checkbox"] { accent-color: var(--copper); width: 16px; height: 16px; }
+    .sold { display: flex; gap: 6px; flex: 1 1 100%; }
+    pre { overflow: auto; padding: 8px; background: var(--raised); font-size: 12px; }
 
-    .item-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .item-title { font-weight: 700; font-size: 13.5px; line-height: 1.25; }
-    .rarity-normal { color: var(--normal); }
-    .rarity-magic { color: var(--magic); }
-    .rarity-rare { color: var(--rare); }
-    .rarity-unique { color: var(--unique); }
-    .item-base { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
-
-    .badges { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
-    .badge {
-      font-family: var(--mono);
-      font-size: 10.5px;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: var(--panel-soft);
-      border: 1px solid var(--border-soft);
-      color: var(--text);
-      white-space: nowrap;
-    }
-    .badge.warn { color: var(--red); border-color: rgba(241, 108, 108, 0.35); background: rgba(241, 108, 108, 0.1); }
-    .badge.good { color: var(--green); border-color: rgba(79, 209, 139, 0.35); background: rgba(79, 209, 139, 0.1); }
-    .badge.gold { color: var(--gold); border-color: rgba(217, 164, 65, 0.35); background: rgba(217, 164, 65, 0.12); }
-    .badge.ocr { color: var(--amber); border-color: rgba(245, 185, 66, 0.45); background: rgba(245, 185, 66, 0.14); }
-    .badge.cyan { color: var(--cyan); border-color: rgba(89, 200, 232, 0.35); background: rgba(89, 200, 232, 0.12); }
-
-    .verdict-row {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      align-items: center;
-      gap: 8px;
-      margin-top: 8px;
-      padding-top: 8px;
-      border-top: 1px solid var(--border-soft);
-    }
-
-    .verdict-row { align-items: start; }
-    .price-main { font-weight: 650; font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--gold); }
-    .price-main small { font-size: 13px; font-weight: 500; color: var(--text); }
-    .price-main.none { font-size: 15px; color: var(--text); }
-    .price-chaos { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); }
-    .price-sub { font-size: 11.5px; margin-top: 3px; color: var(--muted); }
-    .price-sub.act { color: var(--text); }
-
-    .slot-pills { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
-
-    .mod-list { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
-    .mod-list li {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 8px;
-      font-size: 11.5px;
-      padding: 2px 5px;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.025);
-    }
-    .mod-tag { font-family: var(--mono); font-size: 10.5px; color: var(--cyan); flex-shrink: 0; }
-    .mod-tag.keeper { color: var(--green); }
-
-    .section-label {
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
-    .ai-pill {
-      font-family: var(--mono);
-      font-weight: 700;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      display: inline-block;
-    }
-    .ai-KEEP, .ai-RUN { color: var(--green); background: rgba(79, 209, 139, 0.14); border: 1px solid rgba(79, 209, 139, 0.4); }
-    .ai-SELL { color: var(--gold); background: rgba(217, 164, 65, 0.14); border: 1px solid rgba(217, 164, 65, 0.4); }
-    .ai-CRAFT { color: var(--cyan); background: rgba(89, 200, 232, 0.14); border: 1px solid rgba(89, 200, 232, 0.4); }
-    .ai-REROLL, .ai-VAAL { color: var(--amber); background: rgba(245, 185, 66, 0.14); border: 1px solid rgba(245, 185, 66, 0.4); }
-    .ai-VENDOR { color: var(--red); background: rgba(241, 108, 108, 0.14); border: 1px solid rgba(241, 108, 108, 0.4); }
-
-    .craft-action { font-size: 12px; font-weight: 600; color: var(--green); }
-    .craft-meta { margin-top: 4px; font-size: 11px; color: var(--muted); }
-
-    .micro-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; align-items: center; }
-    .micro-btn {
-      appearance: none;
-      background: rgba(255, 255, 255, 0.05);
-      color: var(--text);
-      border: 1px solid var(--border-soft);
-      border-radius: 5px;
-      padding: 2px 7px;
-      font-size: 10.5px;
-      cursor: pointer;
-    }
-    .micro-btn:hover { border-color: var(--border); background: rgba(217, 164, 65, 0.14); }
-    .micro-btn.hit { color: var(--green); border-color: rgba(79, 209, 139, 0.35); }
-    .micro-btn.miss { color: var(--red); border-color: rgba(241, 108, 108, 0.35); }
-
-    .controls { display: flex; flex-direction: column; gap: 6px; }
-    input[type="text"], textarea, select {
-      width: 100%;
-      background: rgba(10, 12, 18, 0.9);
-      color: var(--text);
-      border: 1px solid var(--border-soft);
-      border-radius: 6px;
-      padding: 6px 8px;
-      font-family: var(--sans);
-      font-size: 11.5px;
-      outline: none;
-    }
-    input[type="text"]:focus, textarea:focus, select:focus { border-color: var(--border); }
-    textarea { font-family: var(--mono); font-size: 11px; min-height: 76px; resize: vertical; }
-
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .btn-primary {
-      appearance: none;
-      background: linear-gradient(180deg, #d9a441, #b38025);
-      color: #101218;
-      border: 0;
-      border-radius: 6px;
-      padding: 5px 11px;
-      font-weight: 700;
-      font-size: 11.5px;
-      cursor: pointer;
-    }
-    .btn-primary:hover { filter: brightness(1.08); }
-
-    .checkbox-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
-    a.trade-link { color: var(--cyan); text-decoration: none; font-size: 11px; font-weight: 600; }
-    a.trade-link:hover { text-decoration: underline; }
-
-    .error-banner {
-      color: var(--red);
-      background: rgba(241, 108, 108, 0.1);
-      border: 1px solid rgba(241, 108, 108, 0.3);
-      border-radius: 6px;
-      padding: 6px 8px;
-      font-size: 11.5px;
-    }
-
-    .gfn-pill {
-      font-family: var(--mono);
-      font-size: 10.5px;
-      font-weight: 700;
-      color: #76e04a;
-      background: rgba(118, 224, 74, 0.12);
-      border: 1px solid rgba(118, 224, 74, 0.35);
-      border-radius: 999px;
-      padding: 1px 8px;
-      white-space: nowrap;
-    }
-    .gfn-hint { font-size: 10.5px; color: var(--muted); text-align: center; }
-
-    .footer-hint { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+    @media (prefers-reduced-motion: reduce) { .busy { animation: none; transform: scaleX(0.92); } }
   </style>
 </head>
 <body>
   <div id="hud" class="hud">
     <div class="topbar pywebview-drag-region">
-      <div class="brand">
-        <span id="connDot" class="dot" title="SSE connection"></span>
-        <span id="zoneLabel" class="zone-pill">Waiting for Client.txt…</span>
-        <span id="areaLevelBadge" class="sub-pill" style="display:none;">Lv --</span>
-        <span id="gfnBadge" class="gfn-pill" style="display:none;">GFN · Steam Overlay</span>
-      </div>
-      <div class="top-actions">
-        <button id="askAiBtn" class="icon-btn ai-btn" type="button" title="Ask AI sidecar (Ctrl+Shift+A)">AI</button>
-        <button id="togglePasteBtn" class="icon-btn" type="button" title="Toggle manual paste &amp; settings">Paste</button>
-        <button id="collapseBtn" class="icon-btn" type="button" title="Collapse / Expand (`)">—</button>
-      </div>
+      <span id="connDot" class="dot" title="Connection to the local server"></span>
+      <span id="placeText" class="place">Waiting for the game</span>
+      <button id="askAiBtn" class="bar-btn" type="button" title="Ctrl+Shift+A">Ask AI</button>
+      <button id="settingsBtn" class="bar-btn" type="button" aria-expanded="false" aria-controls="settings">Settings</button>
+      <button id="collapseBtn" class="bar-btn" type="button" title="Hide or show the panel (`)">Hide</button>
     </div>
+    <div id="busy" class="busy" role="status" aria-label="Checking prices" hidden></div>
 
-    <div class="charbar">
-      <span id="charInfo">exile-mcp HUD · <strong>ToS-safe</strong></span>
-      <span class="session-metrics">
-        <span id="mapTimerBadge" style="display:none;"></span>
-        <span id="wealthBadge" style="display:none;"></span>
-        <span id="deathInfo" class="death-badge" style="display:none;">Deaths: 0</span>
-      </span>
-    </div>
+    <div class="scroll" id="scroll">
+      <div id="errorBox" class="notice" role="alert" hidden></div>
+      <div id="gfnHint" class="hint" hidden>GeForce NOW: press Ctrl+C on the item in game, Shift+Tab, then Ctrl+V here.</div>
 
-    <div class="body">
-      <div id="telemetryBanner" class="telemetry-banner" style="display:none;">
-        <div class="row">
-          <span><strong>Optional anonymous calibration</strong> (OFF by default)</span>
-          <div style="display:flex;gap:4px;">
-            <button id="telemetryPreviewBtn" class="micro-btn" type="button">Preview JSON</button>
-            <button id="telemetryDismissBtn" class="micro-btn" type="button">Dismiss</button>
+      <div id="settings" class="settings" hidden>
+        <h2>Settings</h2>
+        <label class="check"><input id="liveCompsCheck" type="checkbox" /> Check live prices on the trade site</label>
+        <label for="rawInput">Item text</label>
+        <textarea id="rawInput" placeholder="Paste an item copied from the game"></textarea>
+        <button id="inspectBtn" class="btn" type="button">Price this item</button>
+        <label for="buildSelect">Compare gear with this Path of Building file</label>
+        <select id="buildSelect"><option value="">None</option></select>
+        <label for="targetsInput">Modifiers you want on unfinished items, separated by commas</label>
+        <input id="targetsInput" type="text" placeholder="35% increased Movement Speed, +# to maximum Energy Shield" />
+        <p id="logStatusText" class="quiet small"></p>
+        <div id="telemetryBanner">
+          <p class="quiet small">Nothing is ever sent unless you turn sharing on. Shared price ratios would never include names, builds, tokens or chat.</p>
+          <div class="btnrow">
+            <button id="telemetryPreviewBtn" class="btn slim" type="button">Show an example</button>
           </div>
-        </div>
-        <div class="craft-meta">Never sends names, PoB XML, tokens, or chat logs. Only item class/base band &amp; price ratios if you opt in.</div>
-        <pre id="telemetryPreview" class="telemetry-preview" style="display:none;"></pre>
-      </div>
-
-      <div id="errorBox" class="error-banner" style="display:none;"></div>
-      <div id="gfnHint" class="gfn-hint" style="display:none;">Copy / Paste: Ctrl+C in game -&gt; Shift+Tab -&gt; Ctrl+V here</div>
-
-      <div id="verdictCard" class="card">
-        <div class="empty-state">
-          Copy an item in PoE 2 (<kbd>Ctrl+C</kbd> / <kbd>Ctrl+Alt+C</kbd>) or press <kbd>Ctrl+V</kbd> here for an instant offline price, open-affix count, and next craft step.
+          <pre id="telemetryPreview" hidden></pre>
         </div>
       </div>
 
-      <div id="aiCard" class="card" style="display:none;"></div>
-      <div id="tabletCard" class="card" style="display:none;"></div>
-      <div id="waystoneCard" class="card" style="display:none;"></div>
-      <div id="craftCard" class="card" style="display:none;"></div>
-      <div id="pobCard" class="card" style="display:none;"></div>
-      <div id="tradeCard" class="card" style="display:none;"></div>
-      <div id="stashCard" class="card" style="display:none;"></div>
-
-      <div id="controlsCard" class="card controls" style="display:none;">
-        <div class="section-label">
-          <span>Craft Targets (comma-separated)</span>
-          <span id="logStatusText"></span>
+      <main id="view">
+        <div class="empty">
+          <h1>Copy an item in the game</h1>
+          <p class="quiet">Hover over it and press <kbd>Ctrl+C</kbd>. The price, similar listings and a crafting recipe show up here.</p>
         </div>
-        <input id="targetsInput" type="text" placeholder="e.g. 35% increased Movement Speed, +# to maximum Energy Shield" />
+      </main>
 
-        <div class="section-label" style="margin-top:4px;">
-          <span>PoB2 Build (optional swap &amp; map verdict)</span>
-        </div>
-        <select id="buildSelect">
-          <option value="">None (price &amp; craft only)</option>
-        </select>
-
-        <div class="section-label" style="margin-top:4px;">
-          <span>Paste PoE 2 Item Text</span>
-        </div>
-        <textarea id="rawInput" placeholder="Item Class: Boots&#10;Rarity: Magic&#10;Sekhema Sandals&#10;--------&#10;Item Level: 82&#10;--------&#10;35% increased Movement Speed"></textarea>
-
-        <div class="row">
-          <label class="checkbox-label">
-            <input id="liveCompsCheck" type="checkbox" />
-            Live Trade2 comps
-          </label>
-          <button id="inspectBtn" class="btn-primary" type="button">Inspect</button>
-        </div>
-      </div>
-
-      <div class="footer-hint">
-        <span><kbd style="font-family:var(--mono)">Ctrl+C</kbd> inspect · <kbd style="font-family:var(--mono)">Ctrl+Shift+A</kbd> AI · <kbd style="font-family:var(--mono)">Ctrl+Shift+O</kbd> toggle</span>
-        <span>127.0.0.1 local-only</span>
-      </div>
+      <section id="aiCard" class="block" hidden></section>
+      <section id="tradeCard" class="block" hidden></section>
+      <section id="stashCard" class="block" hidden></section>
     </div>
+
+    <div id="dock" class="dock" hidden></div>
   </div>
 
   <script>
     (function () {
-      const hud = document.getElementById("hud");
-      const connDot = document.getElementById("connDot");
-      const zoneLabel = document.getElementById("zoneLabel");
-      const areaLevelBadge = document.getElementById("areaLevelBadge");
-      const charInfo = document.getElementById("charInfo");
-      const mapTimerBadge = document.getElementById("mapTimerBadge");
-      const wealthBadge = document.getElementById("wealthBadge");
-      const deathInfo = document.getElementById("deathInfo");
-      const errorBox = document.getElementById("errorBox");
-      const verdictCard = document.getElementById("verdictCard");
-      const aiCard = document.getElementById("aiCard");
-      const tabletCard = document.getElementById("tabletCard");
-      const waystoneCard = document.getElementById("waystoneCard");
-      const craftCard = document.getElementById("craftCard");
-      const pobCard = document.getElementById("pobCard");
-      const tradeCard = document.getElementById("tradeCard");
-      const stashCard = document.getElementById("stashCard");
-      const controlsCard = document.getElementById("controlsCard");
-      const togglePasteBtn = document.getElementById("togglePasteBtn");
-      const askAiBtn = document.getElementById("askAiBtn");
-      const collapseBtn = document.getElementById("collapseBtn");
-      const targetsInput = document.getElementById("targetsInput");
-      const buildSelect = document.getElementById("buildSelect");
-      const rawInput = document.getElementById("rawInput");
-      const liveCompsCheck = document.getElementById("liveCompsCheck");
-      const inspectBtn = document.getElementById("inspectBtn");
-      const logStatusText = document.getElementById("logStatusText");
-      const gfnBadge = document.getElementById("gfnBadge");
-      const gfnHint = document.getElementById("gfnHint");
-      const telemetryBanner = document.getElementById("telemetryBanner");
-      const telemetryPreviewBtn = document.getElementById("telemetryPreviewBtn");
-      const telemetryDismissBtn = document.getElementById("telemetryDismissBtn");
-      const telemetryPreview = document.getElementById("telemetryPreview");
+      const $ = (id) => document.getElementById(id);
+      const hud = $("hud"), view = $("view"), dock = $("dock"), scroll = $("scroll"), busy = $("busy");
+      const connDot = $("connDot"), placeText = $("placeText"), errorBox = $("errorBox"), settings = $("settings");
+      const settingsBtn = $("settingsBtn"), askAiBtn = $("askAiBtn"), collapseBtn = $("collapseBtn");
+      const targetsInput = $("targetsInput"), buildSelect = $("buildSelect"), rawInput = $("rawInput"), liveCompsCheck = $("liveCompsCheck");
+      const aiCard = $("aiCard"), tradeCard = $("tradeCard"), stashCard = $("stashCard");
 
       const authToken = new URLSearchParams(location.search).get("token");
       let gfnMode = false;
-      let lastInspectedData = null;
+      let data = null;
+      let mode = "price";
+      let picked = 0;
+      let recipe = null; // { raw, loading, error, result, option }
+      let tracker = null;
+      let wealth = "";
+      let retryTimer = null;
+      let busyTimer = null;
+
+      const store = {
+        get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+        set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+      };
+      const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const show = (el, on) => { el.hidden = !on; };
+      const tidy = (n) => (n >= 100 ? Math.round(n).toLocaleString("en-US") : n >= 10 ? String(Math.round(n * 10) / 10) : String(Math.round(n * 100) / 100));
+      const span = (a, b) => (tidy(a) === tidy(b) ? tidy(a) : `${tidy(a)} to ${tidy(b)}`);
+      const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+      /** Small sums read better in exalted. */
+      function money(div) {
+        const ex = data?.exchangeRates?.exaltedPerDivine;
+        return div < 0.1 && ex ? `${tidy(div * ex)} ex` : `${tidy(div)} div`;
+      }
+      const link = (url, text, cls = "") => (/^https:\/\//.test(url || "") ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : "");
 
       function apiFetch(url, init) {
         const opts = { ...(init || {}) };
-        if (authToken) {
-          opts.headers = { ...(opts.headers || {}), Authorization: `Bearer ${authToken}` };
-        }
+        if (authToken) opts.headers = { ...(opts.headers || {}), Authorization: `Bearer ${authToken}` };
         return fetch(url, opts);
       }
-
-      function escapeHtml(str) {
-        return String(str ?? "")
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+      async function post(url, body) {
+        const res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || `The local server answered with error ${res.status}.`);
+        return json;
       }
-
       function showError(msg) {
-        if (!msg) {
-          errorBox.style.display = "none";
-          errorBox.textContent = "";
-          return;
-        }
-        errorBox.textContent = msg;
-        errorBox.style.display = "block";
+        errorBox.textContent = msg || "";
+        show(errorBox, Boolean(msg));
+      }
+      function setBusy(on) {
+        clearTimeout(busyTimer);
+        show(busy, on);
+        if (on) busyTimer = setTimeout(() => show(busy, false), 60000);
+      }
+      function openSettings(open) {
+        show(settings, open);
+        document.body.classList.toggle("in-settings", open && !gfnMode);
+        settingsBtn.setAttribute("aria-expanded", String(open));
+        if (open) scroll.scrollTop = 0;
       }
 
-      function applyGfnMode() {
-        if (gfnMode) return;
-        gfnMode = true;
-        gfnBadge.style.display = "inline-block";
-        gfnHint.style.display = "block";
-        controlsCard.style.display = "flex";
-        zoneLabel.textContent = "GeForce NOW";
-        rawInput.focus();
+      /* ---------- top bar, trades, stash, AI ---------- */
+
+      function renderPlace() {
+        const t = tracker || {};
+        const parts = [];
+        if (t.currentZone) parts.push(`<b>${esc(t.currentZone)}</b>${typeof t.areaLevel === "number" ? `, area level ${t.areaLevel}` : ""}`);
+        else parts.push(gfnMode ? "GeForce NOW" : t.found ? "In game" : "Game log not found");
+        if (typeof t.mapTimerSec === "number") parts.push(`${Math.floor(t.mapTimerSec / 60)}:${String(Math.floor(t.mapTimerSec % 60)).padStart(2, "0")} in map`);
+        if (t.deaths > 0) parts.push(plural(t.deaths, "death"));
+        if (wealth) parts.push(esc(wealth));
+        document.body.classList.toggle("no-log", !t.found && !gfnMode);
+        placeText.innerHTML = parts.join("&ensp;");
       }
-
-      // First-run dismissible opt-in telemetry banner
-      try {
-        if (localStorage.getItem("exileMcpTelemetryDismissed") !== "1") {
-          telemetryBanner.style.display = "block";
-        }
-        const savedTargets = localStorage.getItem("exileMcpOverlayTargets");
-        if (savedTargets) targetsInput.value = savedTargets;
-        const savedLive = localStorage.getItem("exileMcpOverlayLiveComps");
-        if (savedLive === "1") liveCompsCheck.checked = true;
-      } catch {}
-
-      targetsInput.addEventListener("change", () => {
-        try { localStorage.setItem("exileMcpOverlayTargets", targetsInput.value); } catch {}
-      });
-      liveCompsCheck.addEventListener("change", () => {
-        try { localStorage.setItem("exileMcpOverlayLiveComps", liveCompsCheck.checked ? "1" : "0"); } catch {}
-      });
-
-      telemetryDismissBtn.addEventListener("click", () => {
-        telemetryBanner.style.display = "none";
-        try { localStorage.setItem("exileMcpTelemetryDismissed", "1"); } catch {}
-      });
-      telemetryPreviewBtn.addEventListener("click", () => {
-        const open = telemetryPreview.style.display !== "none";
-        if (open) {
-          telemetryPreview.style.display = "none";
-          return;
-        }
-        const sample = {
-          bucketKey: lastInspectedData?.item?.baseType
-            ? `${lastInspectedData.item.baseType.toLowerCase()}::ilvl80_plus`
-            : "sekhema sandals::ilvl80_plus",
-          itemClass: lastInspectedData?.item?.itemClass || "Boots",
-          ilvlBand: "ilvl80_plus",
-          calibrationRatio: 1.0,
-          personalDataIncluded: false,
-        };
-        telemetryPreview.textContent = JSON.stringify(sample, null, 2);
-        telemetryPreview.style.display = "block";
-      });
-
-      function formatDuration(sec) {
-        if (typeof sec !== "number" || !Number.isFinite(sec)) return "";
-        const m = Math.floor(sec / 60);
-        const s = Math.floor(sec % 60);
-        return `${m}:${String(s).padStart(2, "0")}`;
+      function renderTracker(next, logPath) {
+        if (!next) return;
+        tracker = { ...next, found: Boolean(logPath) };
+        $("logStatusText").textContent = logPath ? "Reading zones and trades from the game log." : gfnMode ? "" : "Game log not found, so zones and trades stay empty.";
+        renderPlace();
+        renderTradeQueue(next.tradeQueue || [], next.tradesCompleted || 0);
       }
-
-      function renderTracker(tracker, clientLogPath) {
-        if (!tracker) return;
-        zoneLabel.textContent = tracker.currentZone || (clientLogPath ? "In PoE 2 (awaiting zone)" : (gfnMode ? "GeForce NOW" : "Client.txt not found"));
-        if (typeof tracker.areaLevel === "number") {
-          areaLevelBadge.textContent = `Area ${tracker.areaLevel}`;
-          areaLevelBadge.style.display = "inline-block";
-        } else {
-          areaLevelBadge.style.display = "none";
-        }
-
-        if (tracker.character) {
-          const asc = tracker.ascendancy ? ` (${escapeHtml(tracker.ascendancy)})` : "";
-          const lvl = typeof tracker.level === "number" ? ` Lv ${tracker.level}` : "";
-          charInfo.innerHTML = `<strong>${escapeHtml(tracker.character)}</strong>${asc}${lvl}`;
-        }
-
-        if (typeof tracker.mapTimerSec === "number") {
-          const dpm = typeof tracker.deathsPerMap === "number" ? ` · ${tracker.deathsPerMap}/map` : "";
-          mapTimerBadge.textContent = `⏱ ${formatDuration(tracker.mapTimerSec)}${dpm}`;
-          mapTimerBadge.style.display = "inline";
-        } else {
-          mapTimerBadge.style.display = "none";
-        }
-
-        if (tracker.deaths > 0) {
-          deathInfo.textContent = `Deaths: ${tracker.deaths}`;
-          deathInfo.style.display = "inline";
-        } else {
-          deathInfo.style.display = "none";
-        }
-
-        if (logStatusText) {
-          logStatusText.textContent = clientLogPath ? "Client.txt active" : (gfnMode ? "" : "No Client.txt");
-        }
-
-        renderTradeQueue(tracker.tradeQueue || [], tracker.tradesCompleted || 0);
-      }
-
       function renderTradeQueue(queue, completed) {
         const open = (queue || []).filter((q) => q.status === "open").slice(0, 3);
-        if (!open.length) {
-          tradeCard.style.display = "none";
-          return;
-        }
-        const rows = open.map((q) => `
-          <li>
-            <span><strong>${escapeHtml(q.direction === "in" ? "←" : "→")} ${escapeHtml(q.player)}</strong>: ${escapeHtml(q.itemName || q.message)}</span>
-            <span class="mod-tag">${escapeHtml(q.priceNote || "trade")}</span>
-          </li>
-        `).join("");
-        tradeCard.innerHTML = `
-          <div class="section-label"><span>Trade Queue (${open.length} open)</span><span>${completed} done</span></div>
-          <ul class="mod-list">${rows}</ul>
-        `;
-        tradeCard.style.display = "block";
+        show(tradeCard, open.length > 0);
+        tradeCard.innerHTML = `<h2>${plural(open.length, "open trade")}</h2>
+          <ul class="lines">${open.map((q) => `<li><span>${q.direction === "in" ? "From" : "To"} <b>${esc(q.player)}</b>: ${esc(q.itemName || q.message)}</span><span>${esc(q.priceNote || "")}</span></li>`).join("")}</ul>
+          ${completed ? `<p class="quiet small">${completed} done this session</p>` : ""}`;
       }
-
       function renderStash(stash) {
         if (!stash) return;
         const lw = stash.liquidWealth || {};
-        if (stash.configured || lw.totalLiquidDiv > 0 || stash.divPerHour != null) {
-          const dph = stash.divPerHour != null ? ` · ${stash.divPerHour} div/hr` : "";
-          wealthBadge.textContent = `${lw.totalLiquidDiv ?? 0} div${dph}`;
-          wealthBadge.style.display = "inline";
-        } else {
-          wealthBadge.style.display = "none";
-        }
-
-        if (!stash.configured && !(stash.dumpHighlights || []).length) {
-          stashCard.style.display = "none";
-          return;
-        }
-        const hl = (stash.dumpHighlights || []).slice(0, 3).map((h) => `
-          <li>
-            <span>${escapeHtml(h.name || h.baseType)}</span>
-            <span class="mod-tag">${escapeHtml(h.estimatedMinDiv)}–${escapeHtml(h.estimatedMaxDiv)} div</span>
-          </li>
-        `).join("");
-        stashCard.innerHTML = `
-          <div class="section-label">
-            <span>Stash Snapshot (${escapeHtml(stash.addedCount ?? 0)} new)</span>
-            <span>${escapeHtml(lw.divine ?? 0)}d · ${escapeHtml(lw.chaos ?? 0)}c · ${escapeHtml(lw.exalted ?? 0)}ex</span>
-          </div>
-          ${hl ? `<ul class="mod-list">${hl}</ul>` : `<div class="craft-meta">${stash.lastError ? escapeHtml(stash.lastError) : "No new dump-tab highlights yet."}</div>`}
-        `;
-        stashCard.style.display = "block";
+        wealth = stash.configured || lw.totalLiquidDiv > 0 || stash.divPerHour != null ? `${lw.totalLiquidDiv ?? 0} div${stash.divPerHour != null ? `, ${stash.divPerHour} per hour` : ""}` : "";
+        renderPlace();
+        const found = (stash.dumpHighlights || []).slice(0, 3);
+        show(stashCard, Boolean(stash.configured || found.length));
+        stashCard.innerHTML = `<h2>${plural(stash.addedCount ?? 0, "new stash item")}</h2>
+          ${found.length ? `<ul class="lines">${found.map((h) => `<li><span>${esc(h.name || h.baseType)}</span><span>${esc(h.estimatedMinDiv)} to ${esc(h.estimatedMaxDiv)} div</span></li>`).join("")}</ul>` : `<p class="quiet">${esc(stash.lastError || "Nothing valuable in the dump tab yet.")}</p>`}`;
+      }
+      function renderAiVerdict(v) {
+        show(aiCard, Boolean(v));
+        if (!v) return;
+        aiCard.innerHTML = `<h2>AI advice: ${esc(String(v.action || "keep").toLowerCase().replace(/_/g, " "))}</h2>
+          <p>${esc(v.headline)}</p><p class="quiet">${esc(v.reasoning)}</p>${v.nextStep ? `<p>Next: ${esc(v.nextStep)}</p>` : ""}
+          <p class="quiet small">${esc(v.confidence || "medium")} confidence</p>`;
       }
 
-      function renderAiVerdict(verdict) {
-        if (!verdict) {
-          aiCard.style.display = "none";
-          return;
-        }
-        const action = String(verdict.action || "KEEP").toUpperCase();
-        aiCard.innerHTML = `
-          <div class="section-label">
-            <span>AI Sidecar (${escapeHtml(verdict.provider)}${verdict.cached ? " · cached" : ""})</span>
-            <span>${escapeHtml(verdict.confidence || "medium")}</span>
-          </div>
-          <div class="row" style="align-items:flex-start;">
-            <span class="ai-pill ai-${escapeHtml(action)}">${escapeHtml(action)}</span>
-            <span style="flex:1;font-weight:600;font-size:12px;">${escapeHtml(verdict.headline || "")}</span>
-          </div>
-          <div class="craft-meta">${escapeHtml(verdict.reasoning || "")}</div>
-          ${verdict.nextStep ? `<div class="craft-meta" style="color:var(--cyan);">Next: ${escapeHtml(verdict.nextStep)}</div>` : ""}
-        `;
-        aiCard.style.display = "block";
-      }
+      /* ---------- price view ---------- */
 
-      async function reportOutcome(payload) {
-        try {
-          const res = await apiFetch("/api/session/report", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          if (!res.ok) return false;
-          return true;
-        } catch {
-          return false;
-        }
+      /** Nobody has to go below the cheapest equal copy, even when weaker ones ask less. */
+      function sellRange({ sellAboveDiv, sellBelowDiv: hi, cheapestBetterDiv: rival }) {
+        const lo = rival != null && rival < hi && rival > (sellAboveDiv ?? 0) ? rival : sellAboveDiv;
+        return [lo, hi];
       }
-
-      let priceRetryTimer = null;
 
       /** Turns a price result into what the player should read and do; never shows a guess as a price. */
       function describePrice(live, offline) {
-        const span = (a, b) => (a === b ? `${a}` : `${a} to ${b}`);
-        const tidy = (n) => (n >= 100 ? Math.round(n).toLocaleString("en-US") : Math.round(n * 10) / 10);
-        const near = live?.nearest;
-        const div = (n) => `${tidy(n)} div`;
-        const bracket = !near ? "" : near.sellAboveDiv == null ? `Sell below ${div(near.sellBelowDiv)}: copies at least as good ask about that.` : near.sellBelowDiv == null ? `Sell above ${div(near.sellAboveDiv)}: slightly worse copies ask about that.` : `Sell above ${div(near.sellAboveDiv)} and below ${div(near.sellBelowDiv)}.`;
+        const ask = (n) => `${tidy(n)} div`;
         if (!live) {
-          return { main: "Live prices are off", cls: "none", lines: [`Turn on "Live Trade2 comps" for a real price. Rough guess: ${span(offline.estimatedMinDiv ?? "?", offline.estimatedMaxDiv ?? "?")} div.`] };
+          const guess = offline.estimatedMaxDiv >= 0.05 ? `Rough guess without the trade site: ${span(offline.estimatedMinDiv, offline.estimatedMaxDiv)} div.` : "";
+          return { words: "Live prices are off", under: [guess], turnOn: true };
+        }
+        const near = live.nearest;
+        const compared = live.comparison?.listings?.length || live.comps?.count || 0;
+        const basis = `${plural(compared, "listing")} compared${live.confidence === "low" ? "" : `, ${live.confidence} confidence`}`;
+        const warn = live.confidence === "low" ? "Low confidence: few items on sale come close to yours." : "";
+        const cheapest = live.comparison?.listings?.[0]?.div;
+        const rate = live.chaosPerDivine;
+        const chaos = (n) => (rate ? `${Math.round(n * rate).toLocaleString("en-US")} chaos` : "");
+        if (near) {
+          const [lo, hi] = sellRange(near);
+          if (lo != null && hi != null) {
+            const why = near.cheapestBetterDiv === lo ? `The cheapest one at least as good asks ${ask(lo)}, the typical one ${ask(hi)}.` : "Slightly weaker ones ask the lower price, ones at least as good the higher.";
+            return { lead: "Sell it for", figure: `${span(lo, hi)} div`, under: [why, basis], warn };
+          }
+          if (lo != null) return { lead: "Sell it for more than", figure: ask(lo), under: [`The closest ones ask that${rate ? ` (${chaos(lo)})` : ""}.${cheapest < lo ? ` Weaker ones start at ${ask(cheapest)}.` : ""}`, basis], warn };
+          return { lead: "Sell it for less than", figure: ask(hi), under: [`${chaos(hi)}. That is what ones at least as good ask.`, basis], warn };
         }
         if (live.estimatedMinDiv != null) {
-          const inDiv = live.estimatedMinDiv >= 1;
-          const chaos = live.estimatedMinChaos != null ? `${span(tidy(live.estimatedMinChaos), tidy(live.estimatedMaxChaos))} chaos` : "";
-          const n = live.comps?.count ?? 0;
-          const lines = [];
-          if (live.priceIsFloor) {
-            lines.push(`Similar items lack: ${(live.unmatchedMods || []).slice(0, 3).join("; ")}.`);
-            if (live.closestCopies) lines.push(`Closest copies ask ${live.closestCopies.askingDiv.join(" and ")} div.`);
-          }
-          if (bracket) lines.push({ act: true, text: bracket });
-          if (near?.cheapestBetterDiv != null) lines.push(`Cheapest copy at least as good: ${div(near.cheapestBetterDiv)}.`);
-          else if (live.recommendedStartPrice) lines.push({ act: true, text: live.estimatedMaxDiv < 0.05 && !live.priceIsFloor ? "Not worth a trade slot." : live.priceIsFloor ? `Start above ${live.recommendedStartPrice}; yours has more.` : `List it at ${live.recommendedStartPrice}.` });
-          lines.push(`${n} similar listing${n === 1 ? "" : "s"}, ${live.confidence} confidence`);
+          const small = live.estimatedMaxDiv < 1 && live.estimatedMinChaos != null;
+          const range = small ? `${span(live.estimatedMinChaos, live.estimatedMaxChaos)} chaos` : `${span(live.estimatedMinDiv, live.estimatedMaxDiv)} div`;
+          if (live.estimatedMaxDiv < 0.05 && !live.priceIsFloor) return { lead: "Not worth a trade slot", figure: range, under: [basis] };
           return {
-            prefix: live.priceIsFloor ? "at least " : "",
-            main: inDiv ? `${span(live.estimatedMinDiv, live.estimatedMaxDiv)} div` : chaos || `${span(live.estimatedMinDiv, live.estimatedMaxDiv)} div`,
-            chaos: inDiv ? chaos : "",
-            lines,
+            lead: live.priceIsFloor ? "Worth at least" : "Similar ones ask",
+            figure: range,
+            under: [live.priceIsFloor && live.unmatchedMods?.length ? `Most of those lack ${live.unmatchedMods.slice(0, 2).join(" and ")}, so start higher.` : "", basis],
+            warn,
           };
         }
         const limited = (live.comps?.levels || []).filter((l) => l.errorCode === "rate_limited");
-        if (limited.length) {
-          return { main: "No price yet", cls: "none", retrySec: Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1, lines: [] };
-        }
-        const thin = live.comps?.count ?? 0;
-        if (bracket) return { main: "No exact match", cls: "none", lines: [{ act: true, text: bracket }] };
-        if (thin) return { main: "Too few to price", cls: "none", lines: [`Only ${thin} similar listing${thin === 1 ? "" : "s"}${live.comps.chaos ? `, around ${tidy(live.comps.chaos.median)} chaos` : ""}. Check the trade search before you sell.`] };
-        if (live.emptyReason && live.emptyReason !== "zero_listings") {
-          return { main: "No price yet", cls: "none", lines: ["The trade site did not answer. Copy the item again in a minute."] };
-        }
-        return { main: "Nothing similar is for sale", cls: "none", lines: ["Open the trade search and loosen a mod to compare by hand."] };
+        if (limited.length) return { words: "No price yet", retrySec: Math.max(5, ...limited.map((l) => l.retryAfterSec || 0)) + 1, under: [] };
+        const n = live.comps?.count ?? 0;
+        if (n) return { words: "Too few on sale to price", under: [`Only ${plural(n, "similar listing")}${live.comps.chaos ? `, around ${tidy(live.comps.chaos.median)} chaos` : ""}. Check the trade site before you sell.`] };
+        if (live.emptyReason && live.emptyReason !== "zero_listings") return { words: "No price yet", under: ["The trade site did not answer. Copy the item again in a minute."] };
+        return { words: "Nothing similar is on sale", under: ["Open the trade site and loosen a modifier to compare by hand."] };
       }
 
-      function schedulePriceRetry(data, seconds) {
-        clearInterval(priceRetryTimer);
-        if (!seconds || !data.item?.raw) return;
+      /** Price across, matching modifiers up: a bargain sits high and to the left. */
+      function plotListings(cmp, near) {
+        const W = 426, L = 58, R = 14, top = 24, rowH = 32;
+        const divs = cmp.listings.map((l) => l.div);
+        const lo = Math.min(...divs) * 0.8, hi = Math.max(...divs, near?.sellBelowDiv ?? 0, near?.sellAboveDiv ?? 0) * 1.3;
+        const x = (d) => L + ((Math.log(d) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))) * (W - L - R);
+        const counts = [...new Set(cmp.listings.filter((l) => l.kind !== "as_good").map((l) => l.matched))].sort((a, b) => b - a);
+        const total = cmp.listings[0].total;
+        const base = top + counts.length * rowH + 22, H = base + 38;
+        const rowY = (l) => top + (l.kind === "as_good" ? 0 : (counts.indexOf(l.matched) + 1) * rowH);
+        const rows = counts.map((n, i) => { const v = top + (i + 1) * rowH; return `<line class="grid" x1="${L}" x2="${W - R}" y1="${v}" y2="${v}"/><text x="0" y="${v + 4}">${n} of ${total}</text>`; });
+        const nudges = [0, 11, 22].flatMap((dx) => [[dx, 0], [dx, 11], [dx, -11]]);
+        const labelled = (i) => i === picked || i === cmp.closest || i === cmp.cheap;
+        // Labelled dots keep their place; others that would overlap move aside a little.
+        const spots = [];
+        for (const i of [...divs.keys()].sort((a, b) => labelled(b) - labelled(a))) {
+          const cx = x(divs[i]), cy = rowY(cmp.listings[i]);
+          const [dx, dy] = nudges.find(([a, b]) => !spots.some((p) => p && Math.hypot(p[0] - cx - a, p[1] - cy - b) < 11)) ?? [0, 0];
+          spots[i] = [cx + dx, cy + dy];
+        }
+        const marks = cmp.listings.map((l, i) => {
+          const [px, py] = spots[i];
+          const on = i === picked;
+          return `<g role="button" tabindex="0" class="${l.kind}" data-pick="${i}" aria-pressed="${on}" aria-label="${esc(money(l.div))}, ${l.matched} of ${l.total} modifiers"><title>${esc(money(l.div))}: ${l.matched} of ${l.total} modifiers</title>
+            <circle class="hit" cx="${px}" cy="${py}" r="12"/>${l.kind === "as_good" ? `<rect class="mark" x="${px - 6}" y="${py - 6}" width="12" height="12" transform="rotate(45 ${px} ${py})"/>` : `<circle class="mark" cx="${px}" cy="${py}" r="6"/>`}
+            ${labelled(i) ? `<text class="name" x="${Math.min(W - 24, px)}" y="${py - 11}" text-anchor="middle">${esc(money(l.div))}</text>` : ""}</g>`;
+        });
+        // The picked dot is drawn last so that its label stays readable.
+        marks.push(...marks.splice(picked, 1));
+        let last = -99;
+        const ticks = [0.01, 0.1, 1, 10, 100, 1000, 10000].flatMap((p) => [1, 2, 5].map((m) => m * p)).filter((v) => v >= lo && v <= hi).flatMap((v) => {
+          const px = x(v);
+          if (px - last < 38 || px > W - 34) return [];
+          last = px;
+          return [`<line class="axis" x1="${px}" x2="${px}" y1="${base}" y2="${base + 4}"/><text x="${px}" y="${base + 17}" text-anchor="middle">${tidy(v)}</text>`];
+        });
+        const [lowDiv, highDiv] = near ? sellRange(near) : [];
+        const from = near ? x(lowDiv ?? lo) : 0, to = near ? x(highDiv ?? hi) : 0;
+        const mid = Math.min(W - 34, Math.max(34, (from + to) / 2));
+        return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="group" aria-label="Similar listings by price and by how close they are to your item">
+          <line class="par" x1="${L}" x2="${W - R}" y1="${top}" y2="${top}"/><text x="0" y="${top + 4}">As good</text>${rows.join("")}
+          <line class="axis" x1="${L}" x2="${W - R}" y1="${base}" y2="${base}"/>${ticks.join("")}<text x="${W - R}" y="${base + 17}" text-anchor="end">div</text>
+          ${near ? `<line class="mine" x1="${from}" x2="${Math.max(from + 1, to)}" y1="${base}" y2="${base}"/><text class="mine-text" x="${mid}" y="${base + 34}" text-anchor="middle">your price</text>` : ""}
+          ${marks.join("")}</svg>`;
+      }
+
+      /** Splits "38% increased Critical Damage Bonus" into a name and a unit for the table. */
+      function statName(mod) {
+        const cut = mod.replace(/^(?:Adds |Gain |Leech(?:es)? )?[+-]?[\d.]+%?(?: to [\d.]+)?\s+(?:to |increased |total |of )?/i, "");
+        const name = cut === mod ? mod.replace(/\d+(?:\.\d+)?/g, "X") : cut;
+        return name.charAt(0).toUpperCase() + name.slice(1);
+      }
+      function rollText(mod, n) {
+        const v = Math.round(n * 100) / 100;
+        return /^\+?[\d.]+%|\d%/.test(mod) ? `${v}%` : /^\+/.test(mod) ? `+${v}` : `${v}`;
+      }
+      const STATE = { better: ["▲", "better"], same: ["", "same"], lower: ["▼", "lower"], missing: ["", "missing"] };
+
+      function compareTable(cmp) {
+        const l = cmp.listings[picked];
+        const rows = l.rolls.map((r) => {
+          const [icon, word] = STATE[r.state];
+          return `<tr><td>${esc(statName(r.mod))}</td><td class="own">${esc(rollText(r.mod, r.mine))}</td><td class="${r.state}" title="${word}">${r.theirs == null ? "none" : `${icon ? `<span aria-label="${word}">${icon}</span> ` : ""}${esc(rollText(r.mod, r.theirs))}`}</td></tr>`;
+        });
+        const days = l.indexed ? Math.floor((Date.now() - Date.parse(l.indexed)) / 86400000) : null;
+        return `<section class="block" id="sideBySide">
+          <div class="headrow"><h2>Side by side</h2><span class="quiet">${l.matched} of ${l.total} modifiers match</span>
+            <span class="stepper"><button type="button" data-step="-1" aria-label="Cheaper listing" ${picked === 0 ? "disabled" : ""}>‹</button><button type="button" data-step="1" aria-label="Dearer listing" ${picked === cmp.listings.length - 1 ? "disabled" : ""}>›</button></span></div>
+          <table><thead><tr><th></th><th>Yours</th><th>${esc(money(l.div))}</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+          <p class="small quiet" style="margin-top:8px">${l.extras.length ? `It also has ${esc(l.extras.join(", "))}. ` : ""}${days == null || Number.isNaN(days) ? "" : days < 1 ? "Listed today. " : `Listed ${plural(days, "day")} ago. `}${link(l.url, "Open this listing")}</p>
+        </section>`;
+      }
+
+      const VERDICT = { bargain: "Looks like a bargain", no_bargain: "No bargain here", nothing_close: "No real match on sale" };
+
+      function itemHead() {
+        const { item, slots = {} } = data;
+        const named = item.name && item.baseType && item.name.toLowerCase() !== item.baseType.toLowerCase();
+        const facts = [];
+        if (item.ilvl) facts.push(`item level ${item.ilvl}`);
+        if (item.quality > 0) facts.push(`${item.quality}% quality`);
+        if (item.fractured) facts.push("fractured");
+        if (item.sanctified) facts.push("sanctified");
+        else if (item.corrupted) facts.push("corrupted");
+        const open = [slots.openPrefixes ? plural(slots.openPrefixes, "open prefix").replace(/prefixs$/, "prefixes") : "", slots.openSuffixes ? plural(slots.openSuffixes, "open suffix").replace(/suffixs$/, "suffixes") : ""].filter(Boolean);
+        if (item.rarity !== "unique" && item.rarity !== "normal") facts.push(...open);
+        const base = named ? item.baseType : item.itemClass || "";
+        return `<header class="item"><h1 class="rarity-${esc(String(item.rarity || "normal").toLowerCase())}">${esc(named ? item.name : item.baseType || item.name || "Unknown item")}</h1>
+          <p class="quiet">${esc([base, ...facts].filter(Boolean).join(", "))}</p></header>
+          ${data.source === "ocr" ? `<p class="hint" style="margin:10px 0 0">OCR — press Ctrl+C to confirm</p>` : ""}`;
+      }
+
+      function modifierList(open) {
+        const mods = data.slots?.classifiedMods || [];
+        if (!mods.length) return "";
+        const tag = (m) => [m.tier != null ? `tier ${m.tier}` : "", m.side || "", m.fractured ? "fractured" : "", m.desecrated ? "desecrated" : ""].filter(Boolean).join(" ");
+        return `<details class="block" ${open ? "open" : ""}><summary>${mods.some((m) => m.tier != null) ? "Modifier tiers" : "Modifiers"}</summary><ul class="lines">${mods.map((m) => `<li><span>${esc(m.line)}</span><span>${esc(tag(m))}</span></li>`).join("")}</ul></details>`;
+      }
+
+      function extraBlocks() {
+        const { item, midcraft: mc, mapClear, pobCompare: pc } = data;
+        const out = [];
+        if (data.isTablet) {
+          const tm = item.tabletMeta || {};
+          out.push(`<section class="block"><h2>${esc(tm.tabletType ? `${tm.tabletType} tablet` : "Tablet")}</h2><p class="quiet">${tm.usesRemaining != null ? `${esc(tm.usesRemaining)} uses left` : ""}</p></section>`);
+        }
+        if (data.isWaystone) {
+          const wm = item.waystoneMeta || {};
+          const ttk = mapClear?.estimated_ttk_sec || {};
+          const facts = [mapClear?.revives_available ?? wm.revives, ttk.rare, ttk.unique_boss].map((v, i) => (v == null ? "" : [`${v} revives`, `rares die in ${v} s`, `the boss in ${v} s`][i])).filter(Boolean).join(", ");
+          out.push(`<section class="block"><h2>Waystone${wm.tier ? ` tier ${esc(wm.tier)}` : ""}${mapClear ? `: ${esc(mapClear.verdict)} for your build` : ""}</h2><p class="quiet">${esc(facts)}</p>
+            ${mapClear ? `<ul class="lines">${(mapClear.dangers || []).slice(0, 3).map((d) => `<li><span>${esc(d.mod)}</span><span>${esc(d.severity)}</span></li>`).join("")}</ul>` : `<p class="quiet">Pick your build in Settings to see whether this map is safe for you.</p>`}</section>`);
+        }
+        if (mc) {
+          const odds = typeof mc.next_step_hit_prob === "number" ? `${(mc.next_step_hit_prob * 100).toFixed(1)}% chance` : "";
+          const left = typeof mc.expected_remaining_exalted === "number" ? `about ${tidy(mc.expected_remaining_exalted)} ex to finish` : "";
+          out.push(`<section class="block"><h2>Next crafting step</h2><p>${esc(mc.recommended_action)}</p><p class="quiet">${esc([odds, left, mc.collateral_risk ? `risk: ${mc.collateral_risk}` : ""].filter(Boolean).join(", "))}</p></section>`);
+        }
+        if (pc) {
+          const pct = (v) => (v == null ? "unknown" : `${v >= 0 ? "+" : ""}${v}%`);
+          const cls = (v) => (v == null ? "" : v >= 0 ? "better" : "missing");
+          const rings = pc.ringComparison ? `<p class="quiet">Ring 1 ${pct(pc.ringComparison.ring1.dpsPct)}, ring 2 ${pct(pc.ringComparison.ring2.dpsPct)}. Best in ${esc(pc.ringComparison.recommendedSlot)}.</p>` : "";
+          out.push(`<section class="block"><h2>On your build</h2>
+            ${pc.available && pc.dps ? `<p>Damage <span class="${cls(pc.dps.pct)}">${pct(pc.dps.pct)}</span>, survivability <span class="${cls(pc.ehp?.pct)}">${pct(pc.ehp?.pct)}</span></p>${pc.warnings?.length ? `<p class="quiet">${esc(pc.warnings.join(". "))}</p>` : ""}` : `<p class="quiet">${esc(pc.equippedItem ? `You wear ${pc.equippedItem.name || pc.equippedItem.base}. ` : "")}${esc(pc.note || "")}</p>`}${rings}</section>`);
+        }
+        return out.join("");
+      }
+
+      function priceView() {
+        const p = describePrice(data.liveComps, data.price || {});
+        const cmp = data.liveComps?.comparison;
+        const near = data.liveComps?.nearest;
+        view.innerHTML = `${itemHead()}
+          <section class="price">
+            ${p.words ? `<div class="figure words">${esc(p.words)}</div>` : `<div class="lead">${esc(p.lead)}</div><div class="figure">${esc(p.figure)}</div>`}
+            ${p.retrySec ? `<p class="under" id="priceRetry"></p>` : ""}
+            ${p.under.filter(Boolean).map((l) => `<p class="under">${esc(l)}</p>`).join("")}
+            ${p.warn ? `<p class="under warn">${esc(p.warn)}</p>` : ""}
+            ${p.turnOn ? `<div class="btnrow"><button id="turnOnLive" class="btn slim" type="button">Turn on live prices</button></div>` : ""}
+          </section>
+          ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${compareTable(cmp)}` : ""}
+          ${modifierList(!cmp)}
+          ${extraBlocks()}
+          <section class="block"><h2>Done with it?</h2>
+            <div class="btnrow"><button id="soldBtn" class="btn slim" type="button">I sold it</button>${canCraft() || data.midcraft ? `<button id="hitBtn" class="btn slim" type="button">The craft hit</button><button id="missBtn" class="btn slim" type="button">The craft missed</button>` : ""}<span id="reportAck" class="quiet" role="status"></span></div>
+          </section>`;
+        scheduleRetry(p.retrySec);
+
+        const ack = async (payload, text) => {
+          let ok = true;
+          try { await post("/api/session/report", payload); } catch { ok = false; }
+          const el = $("reportAck");
+          if (el) el.textContent = ok ? text : "Could not save that.";
+        };
+        if ($("hitBtn")) {
+          $("hitBtn").onclick = () => ack({ type: "craft", outcome: "hit" }, "Saved");
+          $("missBtn").onclick = () => ack({ type: "craft", outcome: "missed" }, "Saved");
+        }
+        $("soldBtn").onclick = (ev) => {
+          const row = ev.target.parentElement;
+          row.innerHTML = `<form class="sold"><input aria-label="Sold for" placeholder="2 div, 45 chaos or 120 ex" /><button class="btn slim">Save</button></form><span id="reportAck" class="quiet" role="status"></span>`;
+          const input = row.querySelector("input");
+          input.focus();
+          row.querySelector("form").onsubmit = (e) => {
+            e.preventDefault();
+            const text = input.value.trim();
+            const m = text.match(/^(\d+(?:\.\d+)?)\s*(div|divine|ex|exalted|c|chaos)$/i);
+            if (!m) { $("reportAck").textContent = "Write a number and a currency, like 2 div."; return; }
+            const unit = m[2].toLowerCase(), n = Number(m[1]);
+            ack({ type: "sale", soldForText: text, soldDiv: unit.startsWith("div") ? n : null, soldEx: unit.startsWith("ex") ? n : null, soldChaos: unit.startsWith("c") ? n : null }, "Saved");
+          };
+        };
+        const on = $("turnOnLive");
+        if (on) on.onclick = () => { liveCompsCheck.checked = true; store.set("exileMcpOverlayLiveComps", "1"); inspectRawText(data.item.raw, true); };
+      }
+
+      function pick(i, focusPlot) {
+        const n = data?.liveComps?.comparison?.listings?.length || 0;
+        if (i < 0 || i >= n) return;
+        picked = i;
+        const top = scroll.scrollTop;
+        priceView();
+        scroll.scrollTop = top;
+        if (focusPlot) view.querySelector(`[data-pick="${i}"]`)?.focus();
+      }
+
+      /* ---------- craft view ---------- */
+
+      const canCraft = () => data?.item?.rarity === "rare" && !data.isTablet && !data.isWaystone && data.resolvedPool;
+
+      /** The listing a buyer would take instead of crafting. */
+      function buyInstead() {
+        const cmp = data.liveComps?.comparison;
+        const l = cmp?.listings[cmp.closest];
+        if (!l || l.kind === "different") return null;
+        return { div: l.div, text: l.kind === "as_good" ? "one at least as good" : `the closest one on sale (${l.matched} of ${l.total} modifiers)` };
+      }
+
+      async function openCraft() {
+        mode = "craft";
+        const raw = data.item.raw;
+        if (recipe?.raw !== raw || recipe.error) {
+          const mine = (recipe = { raw, loading: true, option: 0 });
+          render();
+          setBusy(true);
+          try { mine.result = await post("/api/craft", { rawText: raw }); }
+          catch (err) { mine.error = err instanceof Error ? err.message : String(err); }
+          mine.loading = false;
+          setBusy(false);
+          if (recipe !== mine || mode !== "craft") return;
+        }
+        render();
+      }
+
+      function craftView() {
+        const r = recipe;
+        if (r.loading) { view.innerHTML = `${itemHead()}<section class="block"><h2>How to craft it</h2><p class="quiet">Looking up the base and working out the cheapest steps. This takes a few seconds.</p></section>`; return; }
+        if (r.error) { view.innerHTML = `${itemHead()}<section class="block"><h2>How to craft it</h2><p>${esc(r.error)}</p></section>`; return; }
+        const { base, options, baseOffer, left_out: left, quality, livePrices } = r.result;
+        const usable = options.filter((o) => o.reachable);
+        if (!usable.length) {
+          view.innerHTML = `${itemHead()}<section class="block"><h2>No reliable recipe</h2><p>${esc(options[0]?.why_not || "None of its modifiers can be planned.")}</p></section>`;
+          return;
+        }
+        const o = usable[Math.min(r.option, usable.length - 1)];
+        const buy = buyInstead();
+        const cheaperToBuy = buy && buy.div < o.average_div;
+        const advice = buy ? `${buy.text.charAt(0).toUpperCase() + buy.text.slice(1)} asks ${money(buy.div)}. Crafting averages ${money(o.average_div)}.` : "";
+        const names = { exact: "Same rolls as yours", budget: "Lower rolls" };
+        const steps = o.steps.map((s) => {
+          const tries = s.chance_pct < 100 ? 100 / s.chance_pct : 1;
+          const cost = s.cost_per_try_div == null ? "price unknown" : s.cost_per_try_div === 0 ? "costs next to nothing" : `${money(s.cost_per_try_div)} each`;
+          return `<li>${s.spend_div != null ? `<span class="spend">${esc(money(s.spend_div))}</span>` : ""}<div class="do">${esc(s.use)}</div>${s.goal ? `<div class="goal">${esc(s.goal)}</div>` : ""}
+            <div class="quiet small">${s.chance_pct >= 100 ? "Always works" : `${tidy(s.chance_pct)}% chance, ${tries < 1.5 ? "usually the first try" : `about ${Math.round(tries)} tries`}`}, ${cost}</div>
+            ${s.if_miss ? `<div class="quiet small">If it misses: ${esc(s.if_miss.charAt(0).toLowerCase() + s.if_miss.slice(1))}</div>` : ""}</li>`;
+        });
+        const fr = base.fractured;
+        view.innerHTML = `${itemHead()}
+          <div class="choice">${usable.map((x, i) => `<button type="button" data-option="${i}" aria-pressed="${x === o}">${names[x.kind]}<strong>${esc(money(x.average_div))}</strong><span class="quiet small">on average, ${esc(money(x.unlucky_div))} if unlucky</span></button>`).join("")}</div>
+          ${advice ? `<div class="verdict act ${cheaperToBuy ? "" : "craft"}"><b>${cheaperToBuy ? "Buy it instead" : "Worth crafting"}</b>${esc(advice)}</div>` : ""}
+          <ol class="steps">
+            <li>${baseOffer.div != null ? `<span class="spend">${esc(money(baseOffer.div))}</span>` : ""}<div class="do">Buy a ${esc(base.name)}, item level ${base.ilvl} or higher${fr ? "" : ", normal rarity"}</div>
+              ${fr ? `<div class="goal">${esc(fr.line.replace(/\d+(?:\.\d+)?/, String(fr.min)))} or better, fractured</div>` : ""}
+              <div class="quiet small">${baseOffer.div != null ? "" : baseOffer.error ? "The trade site did not answer, so the base is not in the total. " : "None on sale right now, so the base is not in the total. "}${fr ? "Fewer other modifiers is better. " : ""}${link(baseOffer.tradeUrl, "Find one")}</div></li>
+            ${steps.join("")}
+            ${quality ? `<li><div class="do">Bring quality to ${quality.percent}% with ${esc(quality.type)} catalysts</div><div class="quiet small">Your item's rolls include this quality.</div></li>` : ""}
+          </ol>
+          ${left.length ? `<p class="quiet">Not in this recipe: ${esc(left.join(", "))}.</p>` : ""}
+          <p class="quiet small">The figure on the right is the average for the whole step. A miss can cost you a modifier you already had, so steps repeat; those repeats are included. Four of five tries stay under the unlucky figure.${livePrices ? "" : " Live currency prices are unavailable, so these use stored ones."}</p>`;
+      }
+
+      /* ---------- shared ---------- */
+
+      function renderDock() {
+        const trade = (data?.liveComps || data?.price)?.tradeSearchUrl;
+        const craft = canCraft();
+        show(dock, Boolean(data && (craft || trade)));
+        dock.innerHTML = mode === "craft"
+          ? `<button id="backBtn" class="btn main" type="button">Back to the price</button>`
+          : `${craft ? `<button id="craftBtn" class="btn main" type="button">How to craft this</button>` : ""}${link(trade, "Open trade site", "btn")}`;
+        if ($("craftBtn")) $("craftBtn").onclick = openCraft;
+        if ($("backBtn")) $("backBtn").onclick = () => { mode = "price"; render(); };
+      }
+      function render() {
+        if (!data) return;
+        if (mode === "craft") craftView(); else priceView();
+        renderDock();
+        scroll.scrollTop = 0;
+      }
+      function renderInspection(next) {
+        showError("");
+        setBusy(false);
+        if (!next?.item) return;
+        if (!gfnMode) openSettings(false);
+        if (next.item.raw !== data?.item?.raw) mode = "price";
+        data = next;
+        picked = next.liveComps?.comparison?.closest || 0;
+        render();
+      }
+
+      function scheduleRetry(seconds) {
+        clearInterval(retryTimer);
+        const raw = data?.item?.raw;
+        if (!seconds || !raw) return;
         let left = seconds;
-        const show = () => {
-          const el = document.getElementById("priceRetry");
+        const tick = () => {
+          const el = $("priceRetry");
           if (el) el.textContent = `The trade site is limiting requests. Trying again in ${left >= 60 ? `${Math.ceil(left / 60)} min` : `${left} s`}.`;
         };
-        show();
-        priceRetryTimer = setInterval(() => {
+        tick();
+        retryTimer = setInterval(() => {
           left -= 1;
-          if (left > 0) return show();
-          clearInterval(priceRetryTimer);
-          inspectRawText(data.item.raw, true);
+          if (left > 0) return tick();
+          clearInterval(retryTimer);
+          inspectRawText(raw, true);
         }, 1000);
       }
 
-      function renderInspection(data) {
-        showError("");
-        if (!data || !data.item) return;
-        lastInspectedData = data;
-
-        const item = data.item;
-        const price = data.price || {};
-        const slots = data.slots || {};
-        const rarity = (item.rarity || "normal").toLowerCase();
-        const title = item.name && item.baseType && item.name.toLowerCase() !== item.baseType.toLowerCase()
-          ? `${item.name}`
-          : (item.baseType || item.name || "Unknown Item");
-        const sub = item.name && item.baseType && item.name.toLowerCase() !== item.baseType.toLowerCase()
-          ? item.baseType
-          : (item.itemClass || "");
-
-        const badges = [];
-        if (data.source === "ocr") {
-          badges.push(`<span class="badge ocr">OCR — press Ctrl+C to confirm</span>`);
-        }
-        badges.push(`<span class="badge">ilvl ${escapeHtml(item.ilvl)}</span>`);
-        if (item.quality > 0) badges.push(`<span class="badge">+${escapeHtml(item.quality)}% Q</span>`);
-        if (item.fractured) badges.push(`<span class="badge gold">Fractured</span>`);
-        if (item.corrupted) badges.push(`<span class="badge warn">${item.sanctified ? "Sanctified" : "Corrupted"}</span>`);
-
-        const activePrice = data.liveComps || price;
-        const shown = describePrice(data.liveComps, price);
-
-        const modRows = (slots.classifiedMods || []).map((m) => {
-          const tags = [];
-          if (m.side) tags.push(m.side === "prefix" ? "P" : "S");
-          if (m.tier != null) tags.push(`T${m.tier}`);
-          if (m.fractured) tags.push("FRAC");
-          if (m.desecrated) tags.push("DES");
-          const cls = m.is_keeper ? "mod-tag keeper" : "mod-tag";
-          return `<li><span>${escapeHtml(m.line)}</span><span class="${cls}">${escapeHtml(tags.join(" · "))}</span></li>`;
-        }).join("");
-
-        verdictCard.innerHTML = `
-          <div class="item-header">
-            <div>
-              <div class="item-title rarity-${escapeHtml(rarity)}">${escapeHtml(title)}</div>
-              <div class="item-base">${escapeHtml(sub)}${data.resolvedPool ? ` · ${escapeHtml(data.resolvedPool)}` : ""}</div>
-            </div>
-            <div class="badges">${badges.join("")}</div>
-          </div>
-          <div class="slot-pills">
-            <span class="badge ${slots.openPrefixes > 0 ? "good" : ""}">Open P: ${slots.openPrefixes ?? 0}/${slots.maxPrefixes ?? (data.isTablet ? 2 : 3)}</span>
-            <span class="badge ${slots.openSuffixes > 0 ? "good" : ""}">Open S: ${slots.openSuffixes ?? 0}/${slots.maxSuffixes ?? (data.isTablet ? 2 : 3)}</span>
-            ${rarity === "magic" && !data.isTablet ? `<span class="badge">Rare cap: ${slots.rareOpenPrefixes ?? 0}P / ${slots.rareOpenSuffixes ?? 0}S</span>` : ""}
-            ${price.tierBand ? `<span class="badge gold">${escapeHtml(String(price.tierBand).replace(/_/g, " "))}</span>` : ""}
-          </div>
-          <div class="verdict-row">
-            <div>
-              <div class="price-main ${shown.cls || ""}">${shown.prefix ? `<small>${escapeHtml(shown.prefix)}</small>` : ""}${escapeHtml(shown.main)}</div>
-              ${shown.chaos ? `<div class="price-chaos">${escapeHtml(shown.chaos)}</div>` : ""}
-              ${shown.retrySec ? `<div class="price-sub" id="priceRetry"></div>` : ""}
-              ${shown.lines.map((l) => `<div class="price-sub ${l.act ? "act" : ""}">${escapeHtml(l.text ?? l)}</div>`).join("")}
-            </div>
-            ${activePrice.tradeSearchUrl ? `<a class="trade-link" href="${escapeHtml(activePrice.tradeSearchUrl)}" target="_blank" rel="noopener noreferrer">Trade2 ↗</a>` : ""}
-          </div>
-          ${modRows ? `<ul class="mod-list">${modRows}</ul>` : ""}
-          <div class="micro-actions">
-            <button id="soldQuickBtn" class="micro-btn" type="button">Sold for…</button>
-            <button id="craftHitBtn" class="micro-btn hit" type="button">Hit</button>
-            <button id="craftMissBtn" class="micro-btn miss" type="button">Missed</button>
-            <span id="reportAck" class="craft-meta" style="margin:0;"></span>
-          </div>
-        `;
-
-        schedulePriceRetry(data, shown.retrySec);
-
-        const reportAck = document.getElementById("reportAck");
-        document.getElementById("soldQuickBtn")?.addEventListener("click", async () => {
-          const val = window.prompt("Sold for (e.g. 2 div, 45 chaos, 120 ex):");
-          if (!val || !val.trim()) return;
-          const m = val.trim().match(/^(\d+(?:\.\d+)?)\s*(div|divine|ex|exalted|c|chaos)?$/i);
-          const num = m ? Number(m[1]) : null;
-          const unit = (m?.[2] || "ex").toLowerCase();
-          const ok = await reportOutcome({
-            type: "sale",
-            soldForText: val.trim(),
-            soldDiv: unit.startsWith("div") ? num : null,
-            soldEx: unit.startsWith("ex") ? num : null,
-            soldChaos: unit.startsWith("c") ? num : null,
-          });
-          if (reportAck) reportAck.textContent = ok ? "Logged sale" : "Failed";
-        });
-        document.getElementById("craftHitBtn")?.addEventListener("click", async () => {
-          const ok = await reportOutcome({ type: "craft", outcome: "hit" });
-          if (reportAck) reportAck.textContent = ok ? "Logged hit" : "Failed";
-        });
-        document.getElementById("craftMissBtn")?.addEventListener("click", async () => {
-          const ok = await reportOutcome({ type: "craft", outcome: "missed" });
-          if (reportAck) reportAck.textContent = ok ? "Logged miss" : "Failed";
-        });
-
-        // Dedicated Precursor Tablet card
-        if (data.isTablet) {
-          const tm = item.tabletMeta || {};
-          tabletCard.innerHTML = `
-            <div class="section-label"><span>Precursor Tablet</span><span>2P / 2S cap</span></div>
-            <div class="slot-pills">
-              ${tm.tabletType ? `<span class="badge gold">${escapeHtml(tm.tabletType)}</span>` : ""}
-              ${tm.usesRemaining != null ? `<span class="badge cyan">Uses: ${escapeHtml(tm.usesRemaining)}</span>` : ""}
-              <span class="badge">${slots.openPrefixes ?? 0}P / ${slots.openSuffixes ?? 0}S open</span>
-            </div>
-          `;
-          tabletCard.style.display = "block";
-        } else {
-          tabletCard.style.display = "none";
-        }
-
-        // Dedicated Waystone card
-        if (data.isWaystone) {
-          const wm = item.waystoneMeta || {};
-          const mc = data.mapClear;
-          const verdictCls = mc?.verdict === "brick" ? "warn" : mc?.verdict === "dangerous" ? "ocr" : "good";
-          const dangersHtml = (mc?.dangers || []).slice(0, 3).map((d) =>
-            `<li><span>${escapeHtml(d.mod)}</span><span class="mod-tag">${escapeHtml(d.severity)}</span></li>`
-          ).join("");
-          waystoneCard.innerHTML = `
-            <div class="section-label">
-              <span>Waystone${wm.tier ? ` T${escapeHtml(wm.tier)}` : ""}</span>
-              <span>${mc ? `Revives: ${escapeHtml(mc.revives_available)}` : (wm.revives != null ? `Revives: ${escapeHtml(wm.revives)}` : "")}</span>
-            </div>
-            ${mc ? `
-              <div class="slot-pills">
-                <span class="badge ${verdictCls}">Clear: ${escapeHtml(mc.verdict)}</span>
-                ${mc.estimated_ttk_sec?.rare != null ? `<span class="badge">Rare TTK: ${escapeHtml(mc.estimated_ttk_sec.rare)}s</span>` : ""}
-                ${mc.estimated_ttk_sec?.unique_boss != null ? `<span class="badge">Boss TTK: ${escapeHtml(mc.estimated_ttk_sec.unique_boss)}s</span>` : ""}
-              </div>
-              ${dangersHtml ? `<ul class="mod-list">${dangersHtml}</ul>` : ""}
-            ` : `<div class="craft-meta">Load a PoB2 build to run map-clear danger checks.</div>`}
-          `;
-          waystoneCard.style.display = "block";
-        } else {
-          waystoneCard.style.display = "none";
-        }
-
-        if (data.midcraft) {
-          const mc = data.midcraft;
-          const pct = typeof mc.next_step_hit_prob === "number" ? `${(mc.next_step_hit_prob * 100).toFixed(1)}% hit` : "";
-          const ev = typeof mc.expected_remaining_exalted === "number" ? `${mc.expected_remaining_exalted} ex EV` : "";
-          craftCard.innerHTML = `
-            <div class="section-label"><span>Next Craft Step</span><span>${escapeHtml([pct, ev].filter(Boolean).join(" · "))}</span></div>
-            <div class="craft-action">${escapeHtml(mc.recommended_action)}</div>
-            <div class="craft-meta">Risk: ${escapeHtml(mc.collateral_risk || "None")}</div>
-          `;
-          craftCard.style.display = "block";
-        } else {
-          craftCard.style.display = "none";
-        }
-
-        if (data.pobCompare) {
-          const pc = data.pobCompare;
-          const rc = pc.ringComparison;
-          const ringHtml = rc ? `<div class="craft-meta">Ring 1: ${escapeHtml(rc.ring1.dpsPct ?? "n/a")}% · Ring 2: ${escapeHtml(rc.ring2.dpsPct ?? "n/a")}% · Best: ${escapeHtml(rc.recommendedSlot)}</div>` : "";
-          if (pc.available && pc.dps) {
-            const dpsPct = pc.dps.pct != null ? `${pc.dps.pct >= 0 ? "+" : ""}${pc.dps.pct}%` : "n/a";
-            const ehpPct = pc.ehp?.pct != null ? `${pc.ehp.pct >= 0 ? "+" : ""}${pc.ehp.pct}%` : "n/a";
-            pobCard.innerHTML = `
-              <div class="section-label"><span>PoB2 Swap (${escapeHtml(pc.slot || "")})</span><span>${escapeHtml(pc.buildName)}</span></div>
-              <div class="slot-pills">
-                <span class="badge ${pc.dps.pct >= 0 ? "good" : "warn"}">DPS: ${escapeHtml(dpsPct)}</span>
-                <span class="badge ${pc.ehp?.pct >= 0 ? "good" : "warn"}">EHP: ${escapeHtml(ehpPct)}</span>
-              </div>
-              ${ringHtml}
-              ${pc.warnings?.length ? `<div class="craft-meta">${escapeHtml(pc.warnings.join(" | "))}</div>` : ""}
-            `;
-          } else {
-            pobCard.innerHTML = `
-              <div class="section-label"><span>PoB2 Swap (${escapeHtml(pc.slot || "unknown")})</span><span>${escapeHtml(pc.buildName)}</span></div>
-              <div class="craft-meta">${escapeHtml(pc.equippedItem ? `Equipped: ${pc.equippedItem.name || pc.equippedItem.base}. ` : "")}${escapeHtml(pc.note || "")}</div>
-              ${ringHtml}
-            `;
-          }
-          pobCard.style.display = "block";
-        } else {
-          pobCard.style.display = "none";
-        }
-      }
-
       async function inspectRawText(rawText, live = liveCompsCheck.checked) {
-        if (!rawText || !rawText.trim()) return;
-        const targets = targetsInput.value
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-
+        if (!rawText?.trim()) return;
+        setBusy(true);
         try {
-          const res = await apiFetch("/api/inspect", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              rawText,
-              targets,
-              liveComps: Boolean(live),
-              broadcast: false,
-              source: "manual",
-            }),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            showError(data.error || `HTTP ${res.status}`);
-            return;
-          }
-          renderInspection(data);
+          const targets = targetsInput.value.split(",").map((s) => s.trim()).filter(Boolean);
+          renderInspection(await post("/api/inspect", { rawText, targets, liveComps: Boolean(live), broadcast: false, source: "manual" }));
+          if (!gfnMode) openSettings(false);
         } catch (err) {
+          setBusy(false);
           showError(err instanceof Error ? err.message : String(err));
         }
       }
 
       async function askAiAdvice() {
         showError("");
-        askAiBtn.textContent = "…";
+        askAiBtn.disabled = true;
+        askAiBtn.textContent = "Asking…";
         try {
-          const res = await apiFetch("/api/ai/advise", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            showError(data.error || `AI unavailable (HTTP ${res.status})`);
-            return;
-          }
-          renderAiVerdict(data.verdict);
+          renderAiVerdict((await post("/api/ai/advise", {})).verdict);
+          aiCard.scrollIntoView({ block: "nearest" });
         } catch (err) {
           showError(err instanceof Error ? err.message : String(err));
         } finally {
-          askAiBtn.textContent = "AI";
+          askAiBtn.disabled = false;
+          askAiBtn.textContent = "Ask AI";
         }
       }
 
-      function populateBuildSelect(builds, currentPath) {
-        buildSelect.innerHTML = '<option value="">None (price &amp; craft only)</option>';
-        for (const b of builds || []) {
-          const opt = document.createElement("option");
-          opt.value = b.path;
-          opt.textContent = b.name;
-          if (b.path === currentPath) opt.selected = true;
-          buildSelect.appendChild(opt);
-        }
+      function applyGfnMode() {
+        if (gfnMode) return;
+        gfnMode = true;
+        show($("gfnHint"), true);
+        openSettings(true);
+        renderPlace();
+        rawInput.focus();
       }
 
       async function refreshStatus() {
         try {
           const res = await apiFetch("/api/status");
+          if (res.status === 401) return showError("This page needs its access token. Open the full link that the server printed.");
           const st = await res.json();
-          if (res.status === 401) {
-            showError("Unauthorized: open this page with ?token=<token>");
-            return;
-          }
           if (st.mode === "gfn") applyGfnMode();
           renderTracker(st.tracker, st.clientLog?.path);
           renderStash(st.stash);
           if (st.lastAiAdvice) renderAiVerdict(st.lastAiAdvice);
-          populateBuildSelect(st.build?.availableLocalBuilds || [], st.build?.path || "");
-          if (st.lastInspection) renderInspection(st.lastInspection);
+          buildSelect.innerHTML = `<option value="">None</option>${(st.build?.availableLocalBuilds || []).map((b) => `<option value="${esc(b.path)}" ${b.path === st.build?.path ? "selected" : ""}>${esc(b.name)}</option>`).join("")}`;
+          if (st.lastInspection && !data) renderInspection(st.lastInspection);
         } catch {}
       }
 
+      /* ---------- events ---------- */
+
+      targetsInput.value = store.get("exileMcpOverlayTargets") || "";
+      liveCompsCheck.checked = store.get("exileMcpOverlayLiveComps") === "1";
+      targetsInput.addEventListener("change", () => store.set("exileMcpOverlayTargets", targetsInput.value));
+      liveCompsCheck.addEventListener("change", () => store.set("exileMcpOverlayLiveComps", liveCompsCheck.checked ? "1" : "0"));
+      $("telemetryPreviewBtn").addEventListener("click", () => {
+        const pre = $("telemetryPreview");
+        const base = (data?.item?.baseType || "Sekhema Sandals").toLowerCase();
+        pre.textContent = JSON.stringify({ bucketKey: `${base}::ilvl80_plus`, itemClass: data?.item?.itemClass || "Boots", ilvlBand: "ilvl80_plus", calibrationRatio: 1, personalDataIncluded: false }, null, 2);
+        show(pre, pre.hidden);
+      });
       buildSelect.addEventListener("change", async () => {
         try {
-          await apiFetch("/api/build", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ buildPath: buildSelect.value }),
-          });
-          if (rawInput.value.trim()) await inspectRawText(rawInput.value);
+          await post("/api/build", { buildPath: buildSelect.value });
+          const raw = data?.item?.raw || rawInput.value;
+          if (raw.trim()) await inspectRawText(raw, Boolean(data?.liveComps) || liveCompsCheck.checked);
         } catch (err) {
           showError(err instanceof Error ? err.message : String(err));
         }
       });
-
       askAiBtn.addEventListener("click", askAiAdvice);
-      togglePasteBtn.addEventListener("click", () => {
-        const open = controlsCard.style.display !== "none";
-        controlsCard.style.display = open ? "none" : "flex";
-      });
-
-      const toggleCollapse = () => {
-        hud.classList.toggle("collapsed");
-        collapseBtn.textContent = hud.classList.contains("collapsed") ? "+" : "—";
-      };
+      settingsBtn.addEventListener("click", () => openSettings(settings.hidden));
+      $("inspectBtn").addEventListener("click", () => inspectRawText(rawInput.value));
+      const toggleCollapse = () => { collapseBtn.textContent = hud.classList.toggle("collapsed") ? "Show" : "Hide"; };
       collapseBtn.addEventListener("click", toggleCollapse);
-      inspectBtn.addEventListener("click", () => inspectRawText(rawInput.value));
+
+      view.addEventListener("click", (ev) => {
+        const el = ev.target.closest("[data-pick],[data-step],[data-option]");
+        if (!el) return;
+        if (el.dataset.pick) pick(Number(el.dataset.pick), true);
+        else if (el.dataset.step) {
+          const step = el.dataset.step;
+          pick(picked + Number(step));
+          view.querySelector(`[data-step="${step}"]`)?.focus();
+        } else {
+          recipe.option = Number(el.dataset.option);
+          craftView();
+          view.querySelector(`[data-option="${recipe.option}"]`)?.focus();
+        }
+      });
+      view.addEventListener("keydown", (ev) => {
+        if (!ev.target.dataset?.pick) return;
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(Number(ev.target.dataset.pick), true); }
+        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") { ev.preventDefault(); pick(picked + (ev.key === "ArrowRight" ? 1 : -1), true); }
+      });
 
       let pasteTimer = null;
-      function scheduleAutoInspect(text) {
-        if (pasteTimer) clearTimeout(pasteTimer);
-        pasteTimer = setTimeout(() => {
-          pasteTimer = null;
-          inspectRawText(text);
-        }, 50);
-      }
-
       document.addEventListener("paste", (ev) => {
         const text = ev.clipboardData?.getData("text/plain");
-        if (!text || !(/^\s*[^:：]{1,48}[:：]/i.test(text) && /[-]{5,}/i.test(text))) return;
-        if (document.activeElement !== targetsInput) {
-          ev.preventDefault();
-          rawInput.value = text;
-          scheduleAutoInspect(text);
-        }
+        if (!text || !/^\s*[^:：]{1,48}[:：]/i.test(text) || !/[-]{5,}/.test(text) || document.activeElement === targetsInput) return;
+        ev.preventDefault();
+        rawInput.value = text;
+        clearTimeout(pasteTimer);
+        pasteTimer = setTimeout(() => inspectRawText(text), 50);
       });
-
-      function focusRawInGfn() {
-        if (gfnMode && document.activeElement !== targetsInput && document.activeElement !== rawInput) {
-          rawInput.focus();
-        }
-      }
-      document.addEventListener("click", (ev) => {
-        if (ev.target && /^(INPUT|SELECT|BUTTON|A|TEXTAREA)$/.test(ev.target.tagName)) return;
-        focusRawInGfn();
-      });
+      const focusRawInGfn = () => { if (gfnMode && document.activeElement !== targetsInput && document.activeElement !== rawInput) rawInput.focus(); };
+      document.addEventListener("click", (ev) => { if (!ev.target.closest?.("input,select,button,a,textarea,summary,[data-pick]")) focusRawInGfn(); });
       document.addEventListener("keydown", (ev) => {
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") focusRawInGfn();
-        if (ev.key === "`" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
-          ev.preventDefault();
-          toggleCollapse();
-        }
+        if (ev.key === "`" && !/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) { ev.preventDefault(); toggleCollapse(); }
       });
 
       function connectSse() {
         const es = new EventSource(authToken ? `/events?token=${encodeURIComponent(authToken)}` : "/events");
+        const on = (name, fn) => es.addEventListener(name, (ev) => fn(JSON.parse(ev.data)));
         es.addEventListener("open", () => { connDot.className = "dot live"; });
-        es.addEventListener("state", (ev) => {
-          connDot.className = "dot live";
-          const payload = JSON.parse(ev.data);
-          renderTracker(payload.tracker, payload.clientLogPath);
-          renderStash(payload.stash);
-          if (payload.lastAiAdvice) renderAiVerdict(payload.lastAiAdvice);
-          if (payload.lastInspection) renderInspection(payload.lastInspection);
-        });
-        es.addEventListener("log", (ev) => {
-          const payload = JSON.parse(ev.data);
-          renderTracker(payload.tracker, true);
-        });
-        es.addEventListener("inspect", (ev) => {
-          const payload = JSON.parse(ev.data);
-          if (payload?.item?.raw) rawInput.value = payload.item.raw;
-          renderInspection(payload);
-        });
-        es.addEventListener("build", (ev) => {
-          const payload = JSON.parse(ev.data);
-          if (payload?.path) {
-            for (const opt of buildSelect.options) {
-              opt.selected = opt.value === payload.path;
-            }
-          }
-        });
-        es.addEventListener("ai_advice", (ev) => {
-          renderAiVerdict(JSON.parse(ev.data));
-        });
-        es.addEventListener("trade_queue", (ev) => {
-          const payload = JSON.parse(ev.data);
-          renderTradeQueue(payload.tradeQueue || [], payload.tradesCompleted || 0);
-        });
-        es.addEventListener("stash", (ev) => {
-          renderStash(JSON.parse(ev.data));
-        });
         es.addEventListener("error", () => { connDot.className = "dot err"; });
+        on("state", (p) => {
+          connDot.className = "dot live";
+          renderTracker(p.tracker, p.clientLogPath);
+          renderStash(p.stash);
+          if (p.lastAiAdvice) renderAiVerdict(p.lastAiAdvice);
+          if (p.lastInspection && p.lastInspection.inspectedAt !== data?.inspectedAt) renderInspection(p.lastInspection);
+        });
+        on("log", (p) => renderTracker(p.tracker, true));
+        on("inspect_start", () => setBusy(true));
+        on("inspect", (p) => { if (p?.item?.raw) rawInput.value = p.item.raw; renderAiVerdict(null); renderInspection(p); });
+        on("build", (p) => { if (p?.path) buildSelect.value = p.path; });
+        on("ai_advice", renderAiVerdict);
+        on("trade_queue", (p) => renderTradeQueue(p.tradeQueue, p.tradesCompleted || 0));
+        on("stash", renderStash);
       }
 
       refreshStatus();

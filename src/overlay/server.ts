@@ -5,18 +5,20 @@ import { basename, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NoEngineError, runWhatIf } from "../character/whatif.js";
 import { adviseMidCraft, type ClassifiedModEntry, type MidCraftResultWithClassifiedMods } from "../crafting/midcraft.js";
+import { buildItemRecipe, recipeBase, type ItemRecipe, type RecipeBase } from "../crafting/itemRecipe.js";
 import { MAX_ITEM_TEXT_BYTES, parsePoe2Item, type ParsedPoe2ItemWithCatalyst } from "../crafting/parser.js";
 import { resolveBundledModPool } from "../data/pools.js";
 import { loadLiveCalibrationProfile, recordLiveCalibrationObservation } from "../economy/calibration.js";
 import { priceItemWithComps, type CompPriceResult } from "../economy/compPricing.js";
 import { isTabletItem, isWaystoneItem } from "../economy/endgamePricing.js";
 import { pricePoe2Item, type LeaguePricingStage, type PricingCalibrationProfile, type ZeroCompPriceEstimate } from "../economy/pricing.js";
-import { EXILE_MCP_VERSION } from "../mcp/server.js";
+import { EXILE_MCP_VERSION, fetchLiveCraftPrices } from "../mcp/server.js";
 import { engineStatus } from "../pob/engine.js";
 import { listLocalPobBuilds, readLocalPobBuild, type LocalPobBuildEntry } from "../pob/localDiscovery.js";
 import { simulateMapClear, type MapClearResult } from "../pob/mapClear.js";
 import { parsePobBuild, type ParsedPobBuild } from "../pob/parser.js";
 import { fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
+import { searchTrade2, type Trade2ItemPrice } from "../trade/search.js";
 import { DEFAULT_POE2_LEAGUE } from "../trade/url.js";
 import type { ModPoolSpec } from "../types.js";
 import { AiAdvisor, type AiAdvisorConfig, type AiVerdict, type McpSamplingBridgeFn } from "./aiAdvisor.js";
@@ -69,6 +71,9 @@ export interface OverlayServerOptions {
   leagueStage?: LeaguePricingStage;
   pollIntervalMs?: number;
   watchClientLog?: boolean;
+  /** Test seams for `/api/craft`. */
+  fetchCraftPricesFn?: (league: string) => Promise<{ prices?: Record<string, number> }>;
+  searchBaseFn?: (base: RecipeBase, league: string) => Promise<{ prices: Array<Trade2ItemPrice | null>; tradeUrl: string | null }>;
   /** `local` (default): loopback only. `gfn`: GeForce NOW Steam-Overlay browser via tunnel; token auth required. */
   mode?: "local" | "gfn";
   /** Shared secret. In `gfn` mode a 32-byte hex token is generated when omitted. */
@@ -796,6 +801,76 @@ export async function inspectOverlayItem(
   };
 }
 
+export interface OverlayCraftResponse extends ItemRecipe {
+  ok: true;
+  league: string;
+  baseOffer: { div: number | null; count: number; tradeUrl: string | null; error?: string };
+  /** False when the currency prices are defaults, not today's. */
+  livePrices: boolean;
+}
+
+type BaseOffer = { prices: Array<Trade2ItemPrice | null>; tradeUrl: string | null };
+
+/** One search for the cheapest bases that already meet the recipe's needs. */
+async function searchRecipeBase(base: RecipeBase, league: string): Promise<BaseOffer> {
+  const res = await searchTrade2(
+    {
+      league,
+      base_type: base.name,
+      min_ilvl: base.ilvl,
+      corrupted: false,
+      sort: "price_asc",
+      limit: 5,
+      ...(base.fractured ? { rarity: "rare", fractured: true, stats: [{ text: `${base.fractured.line} (fractured)`, min: base.fractured.min }] } : { rarity: "normal" }),
+    },
+    { defaultLeague: league },
+  );
+  return { prices: res.items.map((i) => i.price), tradeUrl: res.trade_url };
+}
+
+function priceInDiv(price: Trade2ItemPrice | null, exPerDiv: number, chaosPerDiv: number | null | undefined): number | null {
+  if (!price || !(price.amount > 0)) return null;
+  if (/^divine/.test(price.currency)) return price.amount;
+  if (/^exalted/.test(price.currency)) return price.amount / exPerDiv;
+  return /^chaos/.test(price.currency) && chaosPerDiv ? price.amount / chaosPerDiv : null;
+}
+
+/** Says how to craft the given rare: the base to buy, then each step with its cost. */
+async function craftRecipeForItem(
+  rawText: string,
+  league: string,
+  rates: ExchangeRates | null,
+  deps: { craftPrices?: OverlayServerOptions["fetchCraftPricesFn"]; searchBase?: OverlayServerOptions["searchBaseFn"] },
+): Promise<OverlayCraftResponse> {
+  const item = parsePoe2Item(rawText);
+  const pool = (item.baseType ? resolveBundledModPool(item.baseType) : null) ?? (item.itemClass ? resolveBundledModPool(item.itemClass) : null);
+  if (item.rarity !== "rare" || !pool || isTabletItem(item) || isWaystoneItem(item)) {
+    throw new BadRequestError("Only rare gear can be planned. Copy a rare weapon, armour piece, jewel or accessory.");
+  }
+  const base = recipeBase(item, pool);
+  const [live, offer] = await Promise.all([
+    (deps.craftPrices ?? fetchLiveCraftPrices)(league).catch(() => null),
+    (deps.searchBase ?? searchRecipeBase)(base, league).catch((err: unknown) => ({
+      prices: [],
+      tradeUrl: null,
+      error: err instanceof Error ? err.message : String(err),
+    })),
+  ]);
+  const { essencePrices, ...prices } = (live?.prices ?? {}) as Record<string, number> & { essencePrices?: Record<string, number> };
+  const exPerDiv = prices.divineEx || rates?.exaltedPerDivine;
+  if (!exPerDiv) throw new Error("The price of a Divine Orb is unavailable right now, so costs can't be worked out. Try again in a minute.");
+  const asks = offer.prices.flatMap((p) => priceInDiv(p, exPerDiv, rates?.chaosPerDivine) ?? []).sort((a, b) => a - b);
+  // The very first ask is often bait; the middle of the cheapest three is what you can really buy.
+  const baseDiv = asks.length > 0 ? Math.round(asks[Math.min(1, asks.length - 1)]! * 100) / 100 : null;
+  return {
+    ok: true,
+    league,
+    ...buildItemRecipe({ item, pool, prices, essencePrices, exPerDiv, baseDiv }),
+    baseOffer: { div: baseDiv, count: asks.length, tradeUrl: offer.tradeUrl, ..."error" in offer ? { error: String(offer.error) } : {} },
+    livePrices: live != null,
+  };
+}
+
 /**
  * Creates the local-only `127.0.0.1` HTTP + SSE companion server for the PoE 2 overlay.
  * Strictly binds loopback only (refuses `0.0.0.0` or any non-loopback host).
@@ -1353,6 +1428,7 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
           : undefined;
 
         const league = typeof record.league === "string" ? record.league : undefined;
+        if (record.broadcast !== false) broadcastSse("inspect_start", {});
         const rates = await resolveRates(league);
         const result = await inspectOverlayItem(
           {
@@ -1386,6 +1462,17 @@ export function createOverlayServer(opts: OverlayServerOptions = {}): http.Serve
         triggerAutoAiIfEligible(result);
 
         sendJson(req, res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/craft") {
+        assertJsonContentType(req);
+        const body = (await readJsonBodyWithCap(req)) as Record<string, unknown> | null;
+        if (typeof body?.rawText !== "string" || !body.rawText.trim()) throw new BadRequestError("rawText must be a non-empty string");
+        if (Buffer.byteLength(body.rawText, "utf8") > MAX_ITEM_TEXT_BYTES) throw new BodyTooLargeError();
+        const league = (typeof body.league === "string" && body.league.trim()) || opts.league?.trim() || DEFAULT_POE2_LEAGUE;
+        const rates = await resolveRates(league);
+        sendJson(req, res, 200, await craftRecipeForItem(body.rawText, league, rates, { craftPrices: opts.fetchCraftPricesFn, searchBase: opts.searchBaseFn }));
         return;
       }
 

@@ -178,10 +178,12 @@ export function planTopOption(input: {
   prices?: Record<string, number>;
   exPerDiv: number;
   budgetDiv?: number;
+  /** Modifiers already locked on the base you start from. */
+  fracturedMods?: string[];
 }): TopCraftOption {
   const div = (ex: number | null | undefined) => (ex == null ? null : Math.round((ex / input.exPerDiv) * 100) / 100);
-  const plan = computeCraftPlan({ pool: input.pool, ilvl: input.ilvl, targets: input.targets, prices: input.prices, baseName: input.baseName });
-  const guarded = guardPlan(input.pool, input.ilvl, { ...plan, starting_rarity: plan.starting_rarity ?? "normal" }) as ReturnType<typeof guardPlan> &
+  const plan = computeCraftPlan({ pool: input.pool, ilvl: input.ilvl, targets: input.targets, prices: input.prices, baseName: input.baseName, ...(input.fracturedMods?.length ? { fracturedMods: input.fracturedMods } : {}) });
+  const guarded = guardPlan(input.pool, input.ilvl, { ...plan, starting_rarity: plan.starting_rarity ?? (input.fracturedMods?.length ? "rare" : "normal") }) as ReturnType<typeof guardPlan> &
     CraftPlanResultExtended;
   const reachable = plan.reachable !== false && guarded.reachable !== false;
   return {

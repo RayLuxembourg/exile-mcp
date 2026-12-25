@@ -14,6 +14,17 @@ import {
 import { exchangeRateFromResponse, fetchExchangeRates, type ExchangeRates } from "../trade/exchange.js";
 import type { Trade2LiveSearchParams } from "../trade/search.js";
 import { lookupBase } from "../trade/defence.js";
+import {
+  bracketByNearestCopies,
+  compareListings,
+  isMatched,
+  LOWER_IS_BETTER_RE,
+  normalizeModKey,
+  parseRoll,
+  quantile,
+  type ListingComparison,
+  type NearestCopies,
+} from "./compareListings.js";
 import { DEFAULT_POE2_LEAGUE, hasTrade2DynamicStats, resolveTrade2StatId } from "../trade/url.js";
 import { fetchPoe2ScoutPrices } from "../meta/fetchers.js";
 import { readTrade2DiskCache, writeTrade2DiskCache } from "../trade/diskCache.js";
@@ -137,6 +148,8 @@ export type CompPriceResult = Omit<
   closestCopies?: { askingDiv: number[]; url: string };
   /** Bracket from the nearest copies on sale, for items with no exact match. */
   nearest?: NearestCopies;
+  /** The listings found, compared with the item modifier by modifier. */
+  comparison?: ListingComparison;
   /** Mods of this item that the comps were not required to have. */
   unmatchedMods?: string[];
   /** Bare single-fractured base floor anchor in Divine Orbs (for clean 2-mod fractured bases when combo comps are thin). */
@@ -198,6 +211,7 @@ interface CompStat {
 type CompCandidateTag =
   | "standard"
   | "unfractured_floor"
+  | "near"
   | "unique"
   | "tablet"
   | "waystone"
@@ -211,6 +225,8 @@ interface CompLevelCandidate {
   params: Trade2LiveSearchParams;
   labels: string[];
   tag?: CompCandidateTag;
+  /** One loose modifier is no basis for a price. */
+  loose?: boolean;
 }
 
 const LEVELS = [
@@ -224,7 +240,7 @@ const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
 const COMP_LEVEL_CACHE_NAMESPACE = "comp-level-cache";
-const COMP_LEVEL_CACHE_VERSION = 5;
+const COMP_LEVEL_CACHE_VERSION = 6;
 const DEFAULT_COMP_LEVEL_CACHE_TTL_MS = 45 * 60 * 1000;
 const COMP_RESULT_LRU_TTL_MS = 60 * 1000;
 const COMP_RESULT_LRU_MAX_ENTRIES = 128;
@@ -331,7 +347,7 @@ async function searchCompLevel(
       corrupted: Boolean(it.corrupted),
       fractured: Boolean((it.fracturedMods?.length ?? 0) > 0),
       keyRolls,
-      explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.fracturedMods ?? [])],
+      explicits: [...(it.explicitMods ?? []), ...(it.desecratedMods ?? []), ...(it.craftedMods ?? []), ...(it.fracturedMods ?? [])],
       indexed: it.indexed ?? null,
       account: it.account ?? null,
       directUrl: it.direct_url ?? null,
@@ -357,16 +373,6 @@ const UNREVEALED_DESECRATED_LINE_RE =
 const BRACE_DESECRATED_UNIQUE_RE = /^\{\s*Desecrated\s+(?:Unique\s+)?(?:Prefix\s+|Suffix\s+)?Modifier\b/i;
 const ITEM_STATUS_FOOTER_RE =
   /^(?:Corrupted|Twice Corrupted|Sanctified|Mirrored|Split|Fractured(?:\s+Item)?|Synthesised\s+Item|Unidentified)$/i;
-
-function normalizeModKey(line: string): string {
-  return line
-    .replace(/(?<=\d)\([+-]?\d+(?:\.\d+)?(?:-[+-]?\d+(?:\.\d+)?)?\)/g, "")
-    .replace(/\{[^}]+\}/g, "")
-    .replace(/\s*\((?:fractured|desecrated|implicit|crafted|enchant|rune|unscalable|augmented|local)\)/gi, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
 
 function extractDesecratedUniqueInfo(item: {
   raw?: string;
@@ -674,7 +680,7 @@ export function buildCompStats(
     const clean = l.replace(/\s*\((?:implicit|enchant)\)\s*$/i, "");
     const baseWeight = weights.get(l) ?? weights.get(clean) ?? 0;
     const isImplicit = /\(implicit\)/i.test(l);
-    return baseWeight + highValueModBoost(clean) - (isImplicit ? 0.5 : 0);
+    return baseWeight + highValueModBoost(clean) - (isImplicit ? 20 : 0);
   };
   const mods = uniqueLines
     .filter((l) => {
@@ -836,6 +842,7 @@ function levelParams(
 
   return {
     tag: "standard",
+    ...(levelIndex >= 3 ? { loose: true } : {}),
     labels: chosen.map((c) => c.label),
     params: {
       league,
@@ -1099,15 +1106,6 @@ function buildCleanCraftingBaseCandidates(
 const PREMIUM_ROLL_SHARE = 0.8;
 const MIN_REFERENCE_COPIES = 4;
 
-const LOWER_IS_BETTER_RE = /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i;
-
-/** Splits a modifier line into its wording and its (average) number. */
-function parseRoll(line: string): { template: string; value: number } {
-  const key = normalizeModKey(line);
-  const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
-  return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
-}
-
 interface UniqueKeyStats {
   variants: CompStat[];
   premium: CompStat[];
@@ -1149,47 +1147,43 @@ export function pickUniqueKeyStats(
   return { variants, premium: premium.sort((a, b) => b.gain - a.gain).map((p) => p.stat), rolls };
 }
 
-export interface NearestCopies {
-  /** Typical ask of the closest copies that are worse than this item in at least one roll. */
-  sellAboveDiv: number | null;
-  /** Typical ask of copies at least as good in every roll. */
-  sellBelowDiv: number | null;
-  /** Lowest ask among copies at least as good: the listing a buyer sees first. */
-  cheapestBetterDiv: number | null;
-  worseCount: number;
-  betterCount: number;
+const NEAR_LEVEL_FACTOR = 0.8;
+const MIN_NEAR_STATS = 4;
+
+/** The item's modifiers that most of the priced listings lack or have at a clearly lower roll. */
+function missingFromMost(comparison: ListingComparison | null, divs: readonly number[]): string[] {
+  const priced = comparison?.listings.filter((l) => divs.includes(l.div)) ?? [];
+  return (priced[0]?.rolls ?? []).flatMap((r, i) => (priced.filter((l) => !isMatched(l.rolls[i]!)).length * 2 >= priced.length ? [r.mod] : []));
 }
+/** A signed-out search refuses more than this many alternatives. */
+const MAX_NEAR_STATS = 6;
 
-/** A copy counts as near when its rolls average at least this share of the item's. */
-const NEAR_COPY_SHARE = 0.75;
-const NEAREST_WORSE_COPIES = 5;
-
-/** Splits copies on sale into "at least as good" and "nearly as good", and reads the bracket between them. */
-export function bracketByNearestCopies(
-  lines: readonly string[],
-  copies: ReadonlyArray<{ mods: readonly string[]; div: number }>,
-): NearestCopies | null {
-  // Listings keep the granted skill apart from the modifiers.
-  const mine = lines.filter((l) => !/^Grants Skill:/i.test(l)).map(parseRoll).filter((r) => r.value > 0 && !LOWER_IS_BETTER_RE.test(r.template));
-  if (mine.length === 0) return null;
-  const better: number[] = [];
-  const worse: Array<{ div: number; share: number }> = [];
-  for (const copy of copies) {
-    if (copy.mods.length === 0) continue;
-    const theirs = new Map(copy.mods.map(parseRoll).map((r) => [r.template, r.value]));
-    const ratios = mine.map((r) => (theirs.get(r.template) ?? 0) / r.value);
-    const share = ratios.reduce((sum, r) => sum + Math.min(1, r), 0) / ratios.length;
-    if (share === 1) better.push(copy.div);
-    else if (share >= NEAR_COPY_SHARE) worse.push({ div: copy.div, share });
-  }
-  const typical = (divs: number[]) => (divs.length > 0 ? quantile([...divs].sort((a, b) => a - b), 0.5) : null);
-  const nearestWorse = worse.sort((a, b) => b.share - a.share).slice(0, NEAREST_WORSE_COPIES);
-  const sellBelowDiv = typical(better);
-  let sellAboveDiv = typical(nearestWorse.map((w) => w.div));
-  // Asks can be out of order in a thin market; the better copies are then the ones to trust.
-  if (sellAboveDiv != null && sellBelowDiv != null && sellAboveDiv >= sellBelowDiv) sellAboveDiv = null;
-  if (sellAboveDiv == null && sellBelowDiv == null) return null;
-  return { sellAboveDiv, sellBelowDiv, cheapestBetterDiv: better.length > 0 ? Math.min(...better) : null, worseCount: nearestWorse.length, betterCount: better.length };
+/** Rares are almost never listed twice: asks for the most valuable modifier plus all but one, then about half, of the others. */
+function nearLevels(
+  stats: { pseudo: CompStat[]; mods: CompStat[] },
+  item: { itemClass: string | null; corrupted?: boolean },
+  league?: string,
+): CompLevelCandidate[] {
+  const own = stats.mods.filter((m) => m.base != null && !/\((?:implicit|enchant)\)/i.test(m.label));
+  const [key, ...others] = own;
+  const rest = [...others, ...stats.pseudo].slice(0, MAX_NEAR_STATS);
+  if (!key || rest.length + 1 < MIN_NEAR_STATS) return [];
+  const toFilter = (c: CompStat) => ({ ...(c.id ? { id: c.id } : { text: c.text }), min: minRoll(c, NEAR_LEVEL_FACTOR) });
+  return [...new Set([rest.length - 1, Math.ceil(rest.length / 2)])].map((matches) => ({
+    tag: "near" as const,
+    labels: [key.label],
+    params: {
+      league,
+      rarity: "nonunique",
+      ...(item.itemClass ? { category: item.itemClass } : {}),
+      corrupted: Boolean(item.corrupted),
+      stats: [toFilter(key)],
+      any_stats: rest.map(toFilter),
+      min_any_match: matches,
+      sort: "price_asc",
+      limit: CHEAPEST_N,
+    },
+  }));
 }
 
 function buildUniqueLevelCandidates(
@@ -1320,12 +1314,6 @@ function toChaos(
   const other = r.chaosPerCurrency?.[c];
   if (other) return p.amount * other;
   return null;
-}
-
-function quantile(sorted: number[], q: number): number {
-  const pos = (sorted.length - 1) * q;
-  const lo = Math.floor(pos);
-  return sorted[lo]! + (sorted[Math.min(lo + 1, sorted.length - 1)]! - sorted[lo]!) * (pos - lo);
 }
 
 /** Quartiles of the cheapest comps after Tukey-fence outlier removal (needs >= 4 points to fence). */
@@ -1506,6 +1494,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     return "zero_listings";
   };
 
+  let nearest: NearestCopies | null = null;
+  let comparison: ListingComparison | null = null;
   const buildNoCompsResult = (opts: {
     status: "no_live_comps" | "thin_market";
     reason: string;
@@ -1662,7 +1652,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       ...item.desecrated,
       ...(item.fracturedMods ?? []),
       ...tagDomainLines(item.implicits, "implicit"),
-      ...tagDomainLines(item.enchants, "enchant"),
+      // Anyone can put another anoint on an uncorrupted amulet, so it never narrows the search.
+      ...tagDomainLines(isUnique || item.corrupted ? item.enchants : item.enchants?.filter((e) => !/^Allocates\s/i.test(e)), "enchant"),
     ]),
   ];
   if (!isUnique && !isTablet && !isWaystone && lines.length === 0 && headerMetrics.dps == null && headerMetrics.spirit == null) {
@@ -1818,6 +1809,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
   }
 
+  const near = isUnique || isWaystone || isTablet || isJewel || cleanBasePlan ? [] : nearLevels(stats, item, league);
   const levelCandidates: CompLevelCandidate[] = isUnique
     ? uniqueCandidates(uniquePick)
     : isWaystone
@@ -1831,6 +1823,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
               .map(({ lvl, idx }) => levelParams(stats, lvl, item, headerMetrics, league, idx))
               .filter(({ labels }) => !isJewel || labels.length >= 2)
               .flatMap((c, idx) => {
+                // Near searches take the place of the two loosest ones, which ignore most of the item.
+                if (near.length > 0 && idx >= 1) return idx === 1 ? [c, ...near] : [];
                 if (!item.fractured || idx !== 2) return [c];
                 // Few identical fractures are ever listed: the same mods without the fracture still set a floor.
                 const plain = { pseudo: stats.pseudo, mods: stats.mods.map(({ fractured: _f, ...m }) => m) };
@@ -1856,6 +1850,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     url: string;
     report: CompLevelReport;
     tag?: CompCandidateTag;
+    loose?: boolean;
     labels: string[];
     params: Trade2LiveSearchParams;
   };
@@ -2039,6 +2034,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
         url: entry.tradeUrl,
         report,
         tag: candidate.tag,
+        loose: candidate.loose,
         labels: candidate.labels,
         params: candidate.params,
       };
@@ -2072,6 +2068,25 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   }
   // Re-widen `best` after the closure assignments above (TypeScript flow analysis does not track them).
   best = currentBest();
+
+  // An exact-or-better match says what to stay below; slightly worse copies say what to stay above.
+  if (isUnique && currentBest()?.level === 0 && uniquePick && levelCandidates[1]) {
+    await searchLevel(levelCandidates[1].params).catch(() => null);
+  }
+  const seenCopies = new Map<string, { mods: readonly string[]; div: number; indexed: string | null; url: string | null }>();
+  for (const entry of await Promise.all([...searched.values()].map((p) => p.catch(() => null)))) {
+    for (const it of entry?.items ?? []) {
+      const chaos = toChaos(it.price, conv);
+      if (chaos == null || !it.explicits) continue;
+      seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: it.explicits, div: toDiv(chaos), indexed: it.indexed, url: it.directUrl });
+    }
+  }
+  if (!isWaystone && !isTablet) {
+    const ownLines = [...new Set([...item.explicits, ...item.desecrated, ...(item.fracturedMods ?? [])])];
+    const copies = [...seenCopies.values()];
+    nearest = bracketByNearestCopies(ownLines, copies, !isUnique);
+    comparison = compareListings(ownLines, copies, !isUnique);
+  }
 
   const updateKeyModsForLevel = (chosenLabels: readonly string[], dpsFilters?: { minDps?: number; minPdps?: number; minEdps?: number }) => {
     const chosenSet = new Set(chosenLabels.map((l) => l.toLowerCase()));
@@ -2243,30 +2258,19 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   };
 
   // Never mark < MIN_USABLE (1-2 comps) or level-3 (1-mod 55% standard fallback) as live_verified.
-  // An exact-or-better match says what to stay below; slightly worse copies say what to stay above.
-  if (isUnique && best.level === 0 && uniquePick && levelCandidates[1]) {
-    await searchLevel(levelCandidates[1].params).catch(() => null);
-  }
-  const seenCopies = new Map<string, { mods: readonly string[]; div: number }>();
-  for (const entry of await Promise.all([...searched.values()].map((p) => p.catch(() => null)))) {
-    for (const it of entry?.items ?? []) {
-      const chaos = toChaos(it.price, conv);
-      if (chaos != null && it.explicits) seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: it.explicits, div: toDiv(chaos) });
-    }
-  }
-  const nearest = bracketByNearestCopies([...new Set([...item.explicits, ...item.desecrated, ...(item.fracturedMods ?? [])])], [...seenCopies.values()]);
-
-  const isLooseOneModFallback = best.tag === "standard" && best.level >= 3;
+  const isLooseOneModFallback = best.tag === "standard" && best.loose === true;
   const uniqueKeyLabels = new Set([...(uniquePick?.variants ?? []), ...(uniquePick?.rolls ?? [])].map((s) => s.label));
   const unmatchedMods = [
     ...(best.tag === "unfractured_floor" ? ["fractured modifier"] : []),
-    ...keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label),
+    ...(best.tag === "near"
+      ? (comparison?.listings.find((l) => l.kind === "as_good") ? [] : missingFromMost(comparison, best.chaos.map(toDiv)))
+      : keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label)),
   ];
-  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
+  const priceIsFloor = (best.tag === "standard" || best.tag === "unique" || best.tag === "near" || best.tag === "unfractured_floor") && unmatchedMods.length > 0;
   const rawSum = summarizeCompPrices(best.chaos);
   if (rawSum.kept < MIN_USABLE || isLooseOneModFallback) {
     const droppedSockets = socketFilterDroppedNote(best);
-    const thin = buildNoCompsResult({
+    return buildNoCompsResult({
       status: "thin_market",
       reason: isLooseOneModFallback
         ? `only loose 1-mod fallback level ${best.level} matched (${rawSum.kept} listings)`
@@ -2280,7 +2284,6 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       searchUrl: best.url,
       ...(droppedSockets ? { extraTips: [droppedSockets.tip], extraCaveat: droppedSockets.caveat } : {}),
     });
-    return nearest ? { ...thin, nearest } : thin;
   }
   const floorChaosMin = fracturedFloor?.chaos.q1 ?? null;
   const clampedMinChaos = floorChaosMin != null ? Math.max(rawSum.q1, floorChaosMin) : rawSum.q1;
@@ -2394,6 +2397,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     keyMods,
     ...(priceIsFloor ? { priceIsFloor, unmatchedMods } : {}),
     ...(nearest ? { nearest } : {}),
+    ...(comparison ? { comparison } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),

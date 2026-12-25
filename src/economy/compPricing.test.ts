@@ -7,7 +7,8 @@ import { createExileMcpMcpHandler } from "../mcp/server.js";
 import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRealQuestionEval } from "../eval/real.js";
 import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
-import { bracketByNearestCopies, buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
+import { bracketByNearestCopies, compareListings } from "./compareListings.js";
+import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
   extractItemHeaderMetrics,
@@ -129,7 +130,8 @@ describe("Gold Ring regression (Morbid Coil)", () => {
     expect(out.comps.usedLevel).toBe(2);
     const minOf = (b: any) => b.query.stats[0].filters.find((x: any) => x.id === "pseudo.pseudo_total_elemental_resistance").value.min;
     expect(minOf(bodies[0])).toBeGreaterThan(minOf(bodies[1]));
-    expect(minOf(bodies[1])).toBeGreaterThan(minOf(bodies[2]));
+    // The third search asks for the most valuable modifier plus about half of the others.
+    expect(bodies[2].query.stats.some((g: any) => g.type === "count" && g.filters.length > g.value.min)).toBe(true);
   });
 
   it("returns no_live_comps with null ranges, compSearchUrl, and emptyReason when comps are zero (default strict mode)", async () => {
@@ -1623,7 +1625,6 @@ describe("Trust-2 honesty, comp integrity, and heuristic guards", () => {
       "--------",
       "Adds 21 to 37 Cold Damage to Attacks",
       "16% increased Attack Speed",
-      "Gain Deflection Rating equal to 22% of Evasion Rating",
       "+30% to Fire Resistance",
     ].join("\n");
 
@@ -2084,6 +2085,35 @@ describe("unique key stats from real listings (2026-12-25)", () => {
     expect(bracketByNearestCopies(["Grants Skill: Level 18 Fangs of Agnar", ...roll(7.29, 17)], [...near, ...better, ...far])).toEqual({ sellAboveDiv: 7, sellBelowDiv: 28, cheapestBetterDiv: 10, worseCount: 3, betterCount: 3 });
     expect(bracketByNearestCopies(roll(7.29, 17), near)).toMatchObject({ sellAboveDiv: 7, sellBelowDiv: null });
     expect(bracketByNearestCopies(roll(7.29, 17), far)).toBeNull();
+  });
+
+  describe("compareListings", () => {
+    const mine = ["38% increased Critical Damage Bonus", "56% increased maximum Energy Shield", "+3 to Level of all Melee Skills", "+42% to Cold Resistance"];
+    const copy = (div: number, ...mods: string[]) => ({ div, mods });
+    const equal = (div: number) => copy(div, "38% increased Critical Damage Bonus", "57% increased maximum Energy Shield", "+3 to Level of all Melee Skills", "+45% to Fire Resistance");
+
+    it("explains why a cheap listing is weaker instead of calling it a bargain", () => {
+      const out = compareListings(
+        mine,
+        [
+          copy(25, "+3 to Level of all Melee Skills", "50% increased maximum Energy Shield", "+44% to Fire Resistance", "+150 to maximum Mana"),
+          copy(75, "36% increased Critical Damage Bonus", "54% increased maximum Energy Shield", "+3 to Level of all Melee Skills", "+42% to Lightning Resistance"),
+        ],
+        true,
+      )!;
+      expect(out.verdict).toBe("no_bargain");
+      expect(out.summary).toBe(
+        "Nothing on sale is as good. The closest asks 75 div and matches 4 of your 4 modifiers. The 25 div one is cheap because it is weaker: no Critical Damage Bonus.",
+      );
+      expect(out.listings[0]).toMatchObject({ div: 25, matched: 3, total: 4, extras: ["+150 to maximum Mana"] });
+      expect(out.listings[0]!.rolls.map((r) => r.state)).toEqual(["missing", "lower", "same", "better"]);
+    });
+
+    it("calls a copy a bargain only when it is as good and far below its rivals", () => {
+      expect(compareListings(mine, [equal(20), equal(90), equal(100)], true)!.verdict).toBe("bargain");
+      expect(compareListings(mine, [equal(80), equal(90), equal(100)], true)!.verdict).toBe("no_bargain");
+      expect(compareListings(mine, [equal(20)], true)!.verdict).toBe("no_bargain");
+    });
   });
 
   it("returns null when listings carry no mod text", () => {

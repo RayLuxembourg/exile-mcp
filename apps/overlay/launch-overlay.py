@@ -369,8 +369,8 @@ def hotkey_loop_windows(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launch the ToS-safe exile-mcp PoE 2 overlay HUD.")
     parser.add_argument("--url", default=DEFAULT_URL, help=f"Overlay server URL (default: {DEFAULT_URL})")
-    parser.add_argument("--width", type=int, default=440, help="Window width in pixels")
-    parser.add_argument("--height", type=int, default=560, help="Window height in pixels")
+    parser.add_argument("--width", type=int, default=460, help="Window width in pixels")
+    parser.add_argument("--height", type=int, default=720, help="Window height in pixels")
     parser.add_argument("--x", type=int, default=24, help="Initial X position")
     parser.add_argument("--y", type=int, default=24, help="Initial Y position")
     parser.add_argument("--no-clipboard", action="store_true", help="Disable Windows Ctrl+C clipboard watcher")
@@ -416,7 +416,7 @@ def main() -> int:
         frameless=True,
         on_top=True,
         easy_drag=False,
-        background_color="#0b0d13",
+        background_color="#17211f",
     )
 
     forward_kwargs: dict[str, object] = {

@@ -68,6 +68,11 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 3. Open `<tunnel-url>/?token=<token>` once in the Steam Overlay browser and pin it. The page passes the token on its API and event calls.
 4. In game: `Ctrl+C` on an item, `Shift+Tab`, `Ctrl+V` in the page. It inspects automatically, with no button click.
 
+## Reading a price
+
+- The chart shows what similar listings ask (left to right) and how many of your modifiers they match (bottom to top). A bargain sits high and to the left. Select a dot to compare that listing with your item roll by roll.
+- **How to craft this** lists the base to buy and each step. The figure beside a step is its average cost with repeats included.
+
 ## Hotkeys & Controls
 
 | Shortcut | Action |
@@ -75,7 +80,7 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 | `Ctrl+C` / `Ctrl+Alt+C` (in PoE 2) | Copies item tooltip; the Windows launcher forwards it automatically to `127.0.0.1:4320/api/inspect` |
 | `Ctrl+V` (in browser HUD) | Inspects pasted item immediately |
 | `Ctrl+Shift+O` (Windows launcher) | Show / hide the overlay window |
-| `` ` `` (backtick, when HUD focused) or `—` button | Collapse / expand the HUD to a compact zone/level bar |
+| `` ` `` (backtick, when HUD focused) or **Hide** button | Collapse / expand the HUD to a compact zone/level bar |
 
 ## Environment Variables & Integration
 
@@ -83,7 +88,7 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 |---|---|
 | `EXILE_MCP_CLIENT_TXT` | Override path to PoE 2 `logs/Client.txt` (auto-discovers Steam & Standalone default paths on Windows) |
 | `EXILE_MCP_POB_BUILDS_DIR` | Override directory scanned for local PoB2 `.xml` builds (`src/pob/localDiscovery.ts`) |
-| `EXILE_MCP_LIVE_COMPS` | Set to `0` to disable live Trade2 comp fetching when the "Live Trade2 comps" toggle is checked |
+| `EXILE_MCP_LIVE_COMPS` | Set to `0` to disable live Trade2 comp fetching when "Check live prices on the trade site" is on |
 
 ### Local HTTP Endpoints (`127.0.0.1:4320`)
 
@@ -91,4 +96,5 @@ GeForce NOW runs PoE 2 in a cloud VM, so a local clipboard watcher and `Client.t
 - `GET /api/status` — Returns current `Client.txt` zone/level/death state, tailer path, loaded PoB2 build, and local build list
 - `GET /events` — Server-Sent Events (`state`, `log`, `inspect`, `build`)
 - `POST /api/inspect` (and `POST /api/compare`) — Body `{ rawText, targets?, slot?, liveComps?, buildPath? }` (64 KB cap); returns parsed item (`parsePoe2Item`), prefix/suffix slot counts, offline price estimate (`pricePoe2Item`), optional `adviseMidCraft` next craft step, and optional PoB2 item-swap delta
+- `POST /api/craft` — Body `{ rawText, league? }` for a finished rare; returns the base to buy with its live price, and steps with cost and odds for the same rolls and for cheaper tiers
 - `POST /api/build` — Body `{ buildPath }`; loads or clears a local PoB2 `.xml` build for swap comparison

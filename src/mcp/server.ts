@@ -2814,7 +2814,7 @@ type CraftPriceSource = "live" | "live_cached" | "partly_live_cached" | "bundled
 const CRAFT_PRICE_CATEGORIES = ["currency", "ritual", "abyss", "essences"] as const;
 
 /** Fetches every crafting price in one snapshot, then resolves it like the warm caches. */
-async function fetchLiveCraftPrices(league: string | undefined) {
+export async function fetchLiveCraftPrices(league: string | undefined) {
   const results = await Promise.all(CRAFT_PRICE_CATEGORIES.map((category) => fetchPoe2ScoutPrices({ league, category })));
   for (const r of results) recordCachedScoutItems(league, r.items);
   const cached = resolveCachedLiveCraftPrices(league);

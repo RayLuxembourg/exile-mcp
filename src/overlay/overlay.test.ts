@@ -277,6 +277,33 @@ describe("overlay companion server", () => {
     expect(((await craftRepRes.json()) as { totalReports: number }).totalReports).toBe(2);
   });
 
+  it("POST /api/craft prices the base and returns steps, and refuses items that can't be planned", async () => {
+    const bases: unknown[] = [];
+    const srv = await startOverlayServer({
+      port: 0,
+      clientLogPath: null,
+      fetchCraftPricesFn: async () => ({ prices: { divineEx: 300 } }),
+      searchBaseFn: async (base) => {
+        bases.push(base);
+        return { prices: [{ amount: 1, currency: "exalted" }, { amount: 2, currency: "divine" }, { amount: 3, currency: "divine" }] as never, tradeUrl: "https://example.test/base" };
+      },
+    });
+    activeServers.push(srv);
+    const post = (rawText: string) =>
+      fetch(`${srv.url}/api/craft`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rawText }) });
+
+    const res = await post("Rarity: Rare\nGrim Step\nSekhema Sandals\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+42% to Cold Resistance");
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { baseOffer: { div: number }; options: Array<{ reachable: boolean; average_div: number; steps: unknown[] }> };
+    expect(bases[0]).toMatchObject({ name: "Sekhema Sandals", fractured: null });
+    expect(json.baseOffer.div).toBe(2);
+    expect(json.options[0]!.reachable).toBe(true);
+    expect(json.options[0]!.average_div).toBeGreaterThan(2);
+    expect(json.options[0]!.steps.length).toBeGreaterThan(0);
+
+    expect((await post(PRECURSOR_TABLET)).status).toBe(400);
+  });
+
   it("streams Client.txt updates and trade_queue over SSE /events and closes cleanly", async () => {
     const dir = mkdtempSync(join(tmpdir(), "exile-mcp-overlay-sse-"));
     tempDirs.push(dir);
