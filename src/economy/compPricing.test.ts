@@ -2109,6 +2109,12 @@ describe("unique key stats from real listings (2026-12-25)", () => {
       expect(out.listings[0]!.rolls.map((r) => r.state)).toEqual(["missing", "lower", "same", "better"]);
     });
 
+    it("does not call a modifier extra when the item has it too, even without a number", () => {
+      const leech = "Life Leech recovers based on your Cold damage as well as Physical damage";
+      const out = compareListings(["+7.29% to Critical Hit Chance", leech], [copy(10, "+7.46% to Critical Hit Chance", leech)], false)!;
+      expect(out.listings[0]!.extras).toEqual([]);
+    });
+
     it("calls a copy a bargain only when it is as good and far below its rivals", () => {
       expect(compareListings(mine, [equal(20), equal(90), equal(100)], true)!.verdict).toBe("bargain");
       expect(compareListings(mine, [equal(80), equal(90), equal(100)], true)!.verdict).toBe("no_bargain");

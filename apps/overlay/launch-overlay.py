@@ -463,8 +463,8 @@ class PageApi:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launch the ToS-safe exile-mcp PoE 2 overlay HUD.")
     parser.add_argument("--url", default=DEFAULT_URL, help=f"Overlay server URL (default: {DEFAULT_URL})")
-    parser.add_argument("--width", type=int, default=460, help="Window width in pixels")
-    parser.add_argument("--height", type=int, default=720, help="Window height in pixels")
+    parser.add_argument("--width", type=int, default=520, help="Window width in pixels")
+    parser.add_argument("--height", type=int, default=820, help="Window height in pixels")
     parser.add_argument("--x", type=int, default=24, help="Initial X position")
     parser.add_argument("--y", type=int, default=24, help="Initial Y position")
     parser.add_argument("--no-clipboard", action="store_true", help="Disable Windows Ctrl+C clipboard watcher")

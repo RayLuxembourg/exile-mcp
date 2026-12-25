@@ -86,7 +86,7 @@
     .verdict.bargain b { color: var(--good); }
 
     .plot { display: block; width: 100%; margin-top: 14px; overflow: visible; }
-    .plot text { font: 11px var(--text); fill: var(--muted); }
+    .plot text { font: 12px var(--text); fill: var(--muted); }
     .plot .grid { stroke: var(--raised); }
     .plot .axis { stroke: var(--line); }
     .plot .par { stroke: var(--muted); stroke-dasharray: 3 4; }
@@ -95,10 +95,11 @@
     .plot .hit { fill: transparent; }
     .plot .mark { fill: var(--verdigris); stroke: var(--ground); stroke-width: 2; }
     .plot .as_good .mark { fill: var(--good); }
+    .plot .count { font-weight: 600; fill: var(--ground); pointer-events: none; }
     .plot g[role="button"] { cursor: pointer; outline: none; }
     .plot g[role="button"]:hover .mark, .plot g[role="button"]:focus-visible .mark { stroke: var(--bone); }
     .plot g[aria-pressed="true"] .mark { fill: var(--bone); stroke: var(--bone); }
-    .plot g[aria-pressed="true"] text { fill: var(--bone); font-weight: 600; }
+    .plot g[aria-pressed="true"] .name { fill: var(--bone); font-weight: 600; }
 
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
     th { font-weight: 400; color: var(--muted); text-align: right; padding: 0 0 5px 10px; white-space: nowrap; }
@@ -107,10 +108,17 @@
     td:first-child { white-space: normal; }
     .own { color: var(--copper); }
     .better { color: var(--good); } .lower { color: var(--worse); } .missing { color: var(--bad); }
-    .stepper { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-    .stepper button { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: transparent; }
-    .stepper button:hover { background: var(--raised); }
-    .stepper button:disabled { opacity: 0.35; cursor: default; }
+    .offers { list-style: none; margin: 8px 0 0; padding: 0; }
+    .offers li { border-top: 1px solid var(--line); }
+    .offers .offer { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+    .offers .offer > button { flex: 1; min-width: 0; min-height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; text-align: left; }
+    .offers .offer > button:hover { background: var(--raised); }
+    .offers b { min-width: 62px; font: 500 16px/1 var(--display); font-variant-numeric: tabular-nums; }
+    .offers .as_good b { color: var(--good); }
+    .offers .arrow { width: 0; height: 0; border: 4px solid transparent; border-left: 6px solid var(--muted); border-right: 0; }
+    .offers .open .arrow { transform: rotate(90deg); }
+    .offers .btn.lit { border-color: var(--copper); }
+    .offers .detail { padding: 0 0 12px 20px; }
     .headrow { display: flex; align-items: center; gap: 8px; }
     .headrow h2 { margin: 0; }
 
@@ -423,37 +431,44 @@
 
       /** Price across, matching modifiers up: a bargain sits high and to the left. */
       function plotListings(cmp, near) {
-        const W = 426, L = 58, R = 14, top = 24, rowH = 32;
+        const W = 486, L = 62, R = 18, top = 34, rowH = 46;
         const divs = cmp.listings.map((l) => l.div);
         const lo = Math.min(...divs) * 0.8, hi = Math.max(...divs, near?.sellBelowDiv ?? 0, near?.sellAboveDiv ?? 0) * 1.3;
         const x = (d) => L + ((Math.log(d) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))) * (W - L - R);
         const counts = [...new Set(cmp.listings.filter((l) => l.kind !== "as_good").map((l) => l.matched))].sort((a, b) => b - a);
         const total = cmp.listings[0].total;
-        const base = top + counts.length * rowH + 22, H = base + 38;
+        const base = top + counts.length * rowH + 26, H = base + 42;
         const rowY = (l) => top + (l.kind === "as_good" ? 0 : (counts.indexOf(l.matched) + 1) * rowH);
         const rows = counts.map((n, i) => { const v = top + (i + 1) * rowH; return `<line class="grid" x1="${L}" x2="${W - R}" y1="${v}" y2="${v}"/><text x="0" y="${v + 4}">${n} of ${total}</text>`; });
-        const nudges = [0, 11, 22].flatMap((dx) => [[dx, 0], [dx, 11], [dx, -11]]);
-        const labelled = (i) => i === picked || i === cmp.closest || i === cmp.cheap;
-        // Labelled dots keep their place; others that would overlap move aside a little.
-        const spots = [];
-        for (const i of [...divs.keys()].sort((a, b) => labelled(b) - labelled(a))) {
-          const cx = x(divs[i]), cy = rowY(cmp.listings[i]);
-          const [dx, dy] = nudges.find(([a, b]) => !spots.some((p) => p && Math.hypot(p[0] - cx - a, p[1] - cy - b) < 11)) ?? [0, 0];
-          spots[i] = [cx + dx, cy + dy];
-        }
-        const marks = cmp.listings.map((l, i) => {
-          const [px, py] = spots[i];
-          const on = i === picked;
-          return `<g role="button" tabindex="0" class="${l.kind}" data-pick="${i}" aria-pressed="${on}" aria-label="${esc(money(l.div))}, ${l.matched} of ${l.total} modifiers"><title>${esc(money(l.div))}: ${l.matched} of ${l.total} modifiers</title>
-            <circle class="hit" cx="${px}" cy="${py}" r="12"/>${l.kind === "as_good" ? `<rect class="mark" x="${px - 6}" y="${py - 6}" width="12" height="12" transform="rotate(45 ${px} ${py})"/>` : `<circle class="mark" cx="${px}" cy="${py}" r="6"/>`}
-            ${labelled(i) ? `<text class="name" x="${Math.min(W - 24, px)}" y="${py - 11}" text-anchor="middle">${esc(money(l.div))}</text>` : ""}</g>`;
+        // Listings that would overlap share one mark with their count; clicking it again steps through them.
+        const groups = [];
+        cmp.listings.forEach((l, i) => {
+          const at = { x: x(l.div), y: rowY(l) };
+          const g = groups.find((o) => o.y === at.y && at.x - o.x < 20);
+          if (g) g.members.push(i);
+          else groups.push({ ...at, members: [i] });
         });
-        // The picked dot is drawn last so that its label stays readable.
-        marks.push(...marks.splice(picked, 1));
+        const has = (g, i) => i != null && g.members.includes(i);
+        const rank = (g) => (has(g, picked) ? 3 : has(g, cmp.closest) || has(g, cmp.cheap) ? 2 : g.members.length > 1 ? 1 : 0);
+        const labels = [];
+        // Drawn from least to most important, so the picked mark ends up on top; labels are placed the other way round.
+        const marks = [...groups].sort((a, b) => rank(b) - rank(a)).map((g) => {
+          const l = cmp.listings[g.members[0]], n = g.members.length, on = has(g, picked);
+          const range = `${span(l.div, cmp.listings[g.members[n - 1]].div)} div`;
+          const lx = Math.min(W - 30, g.x);
+          const room = !labels.some((o) => o.y === g.y && Math.abs(o.x - lx) < 50);
+          if (room) labels.push({ x: lx, y: g.y });
+          const next = on ? g.members[(g.members.indexOf(picked) + 1) % n] : g.members[0];
+          const r = n > 1 ? 10 : 7;
+          const say = `${range}: ${n > 1 ? `${n} listings, ` : ""}${l.matched} of ${l.total} modifiers`;
+          return `<g role="button" tabindex="0" class="${l.kind}" data-pick="${next}" aria-pressed="${on}" aria-label="${esc(say)}"><title>${esc(say)}</title>
+            <circle class="hit" cx="${g.x}" cy="${g.y}" r="15"/>${l.kind === "as_good" ? `<rect class="mark" x="${g.x - r + 1}" y="${g.y - r + 1}" width="${2 * r - 2}" height="${2 * r - 2}" transform="rotate(45 ${g.x} ${g.y})"/>` : `<circle class="mark" cx="${g.x}" cy="${g.y}" r="${r}"/>`}
+            ${n > 1 ? `<text class="count" x="${g.x}" y="${g.y + 4}" text-anchor="middle">${n}</text>` : ""}${room ? `<text class="name" x="${lx}" y="${g.y - 18}" text-anchor="middle">${esc(range)}</text>` : ""}</g>`;
+        }).reverse();
         let last = -99;
         const ticks = [0.01, 0.1, 1, 10, 100, 1000, 10000].flatMap((p) => [1, 2, 5].map((m) => m * p)).filter((v) => v >= lo && v <= hi).flatMap((v) => {
           const px = x(v);
-          if (px - last < 38 || px > W - 34) return [];
+          if (px - last < 38 || px > W - 40) return [];
           last = px;
           return [`<line class="axis" x1="${px}" x2="${px}" y1="${base}" y2="${base + 4}"/><text x="${px}" y="${base + 17}" text-anchor="middle">${tidy(v)}</text>`];
         });
@@ -463,7 +478,7 @@
         return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="group" aria-label="Similar listings by price and by how close they are to your item">
           <line class="par" x1="${L}" x2="${W - R}" y1="${top}" y2="${top}"/><text x="0" y="${top + 4}">As good</text>${rows.join("")}
           <line class="axis" x1="${L}" x2="${W - R}" y1="${base}" y2="${base}"/>${ticks.join("")}<text x="${W - R}" y="${base + 17}" text-anchor="end">div</text>
-          ${near ? `<line class="mine" x1="${from}" x2="${Math.max(from + 1, to)}" y1="${base}" y2="${base}"/><text class="mine-text" x="${mid}" y="${base + 34}" text-anchor="middle">your price</text>` : ""}
+          ${near ? `<line class="mine" x1="${from}" x2="${Math.max(from + 1, to)}" y1="${base}" y2="${base}"/><text class="mine-text" x="${mid}" y="${base + 37}" text-anchor="middle">your price</text>` : ""}
           ${marks.join("")}</svg>`;
       }
 
@@ -479,19 +494,31 @@
       }
       const STATE = { better: ["▲", "better"], same: ["", "same"], lower: ["▼", "lower"], missing: ["", "missing"] };
 
-      function compareTable(cmp) {
-        const l = cmp.listings[picked];
+      /** Says how a listing differs from the item without opening it. */
+      function gist(l) {
+        const count = (state) => l.rolls.filter((r) => r.state === state).length;
+        const lower = count("lower"), missing = count("missing"), better = count("better");
+        if (!lower && !missing) return better ? `${plural(better, "roll")} better, none lower` : "same rolls";
+        return [lower ? `${plural(lower, "roll")} lower` : "", missing ? `${missing} missing` : ""].filter(Boolean).join(", ");
+      }
+
+      function compareTable(cmp, l) {
         const rows = l.rolls.map((r) => {
           const [icon, word] = STATE[r.state];
           return `<tr><td>${esc(statName(r.mod))}</td><td class="own">${esc(rollText(r.mod, r.mine))}</td><td class="${r.state}" title="${word}">${r.theirs == null ? "none" : `${icon ? `<span aria-label="${word}">${icon}</span> ` : ""}${esc(rollText(r.mod, r.theirs))}`}</td></tr>`;
         });
         const days = l.indexed ? Math.floor((Date.now() - Date.parse(l.indexed)) / 86400000) : null;
-        return `<section class="block" id="sideBySide">
-          <div class="headrow"><h2>Side by side</h2><span class="quiet">${l.matched} of ${l.total} modifiers match</span>
-            <span class="stepper"><button type="button" data-step="-1" aria-label="Cheaper listing" ${picked === 0 ? "disabled" : ""}>‹</button><button type="button" data-step="1" aria-label="Dearer listing" ${picked === cmp.listings.length - 1 ? "disabled" : ""}>›</button></span></div>
-          <table><thead><tr><th></th><th>Yours</th><th>${esc(money(l.div))}</th></tr></thead><tbody>${rows.join("")}</tbody></table>
-          <p class="small quiet" style="margin-top:8px">${l.extras.length ? `It also has ${esc(l.extras.join(", "))}. ` : ""}${days == null || Number.isNaN(days) ? "" : days < 1 ? "Listed today. " : `Listed ${plural(days, "day")} ago. `}${link(l.url, "Open this listing")}</p>
-        </section>`;
+        return `<table><thead><tr><th></th><th>Yours</th><th>${esc(money(l.div))}</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+          <p class="small quiet">${l.extras.length ? `It also has ${esc(l.extras.join(", "))}. ` : ""}${days == null || Number.isNaN(days) ? "" : days < 1 ? "Listed today." : `Listed ${plural(days, "day")} ago.`}</p>`;
+      }
+
+      function listingRows(cmp) {
+        const rows = cmp.listings.map((l, i) => {
+          const open = i === picked;
+          return `<li class="${l.kind}${open ? " open" : ""}"><div class="offer"><button type="button" data-row="${i}" aria-expanded="${open}"><span class="arrow" aria-hidden="true"></span><b>${esc(money(l.div))}</b><span class="quiet">${esc(gist(l))}</span></button>${link(l.url, "Open trade", `btn slim${open ? " lit" : ""}`)}</div>
+            ${open ? `<div class="detail">${compareTable(cmp, l)}</div>` : ""}</li>`;
+        });
+        return `<section class="block"><h2>Listings</h2><ul class="offers">${rows.join("")}</ul></section>`;
       }
 
       const VERDICT = { bargain: "Looks like a bargain", no_bargain: "No bargain here", nothing_close: "No real match on sale" };
@@ -562,7 +589,7 @@
             ${p.warn ? `<p class="under warn">${esc(p.warn)}</p>` : ""}
             ${p.turnOn ? `<div class="btnrow"><button id="turnOnLive" class="btn slim" type="button">Turn on live prices</button></div>` : ""}
           </section>
-          ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${compareTable(cmp)}` : ""}
+          ${cmp ? `<div class="verdict ${cmp.verdict}"><b>${VERDICT[cmp.verdict]}</b>${esc(cmp.summary)}${cmp.verdict === "bargain" ? `<div class="btnrow">${link(cmp.listings[cmp.closest].url, `Open the ${money(cmp.listings[cmp.closest].div)} listing`, "btn main slim")}</div>` : ""}</div>${cmp.listings.length > 1 ? plotListings(cmp, near) : ""}${listingRows(cmp)}` : ""}
           ${modifierList(!cmp)}
           ${extraBlocks()}
           <section class="block"><h2>Done with it?</h2>
@@ -600,12 +627,12 @@
 
       function pick(i, focusPlot) {
         const n = data?.liveComps?.comparison?.listings?.length || 0;
-        if (i < 0 || i >= n) return;
+        if (i >= n) return;
         picked = i;
         const top = scroll.scrollTop;
         priceView();
         scroll.scrollTop = top;
-        if (focusPlot) view.querySelector(`[data-pick="${i}"]`)?.focus();
+        if (focusPlot) view.querySelector('[data-pick][aria-pressed="true"]')?.focus();
       }
 
       /* ---------- craft view ---------- */
@@ -865,13 +892,15 @@
       if (desktop()) onDesktop();
 
       view.addEventListener("click", (ev) => {
-        const el = ev.target.closest("[data-pick],[data-step],[data-option]");
+        const el = ev.target.closest("[data-pick],[data-row],[data-option]");
         if (!el) return;
-        if (el.dataset.pick) pick(Number(el.dataset.pick), true);
-        else if (el.dataset.step) {
-          const step = el.dataset.step;
-          pick(picked + Number(step));
-          view.querySelector(`[data-step="${step}"]`)?.focus();
+        if (el.dataset.pick) {
+          pick(Number(el.dataset.pick), true);
+          view.querySelector(".offers .open")?.scrollIntoView({ block: "nearest" });
+        } else if (el.dataset.row) {
+          const i = Number(el.dataset.row);
+          pick(i === picked ? -1 : i);
+          view.querySelector(`[data-row="${i}"]`)?.focus({ preventScroll: true });
         } else {
           recipe.option = Number(el.dataset.option);
           craftView();
@@ -881,7 +910,7 @@
       view.addEventListener("keydown", (ev) => {
         if (!ev.target.dataset?.pick) return;
         if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(Number(ev.target.dataset.pick), true); }
-        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") { ev.preventDefault(); pick(picked + (ev.key === "ArrowRight" ? 1 : -1), true); }
+        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") { ev.preventDefault(); pick(Math.max(0, picked + (ev.key === "ArrowRight" ? 1 : -1)), true); }
       });
 
       let pasteTimer = null;

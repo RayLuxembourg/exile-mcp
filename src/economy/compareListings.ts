@@ -100,7 +100,7 @@ function measure(lines: readonly string[], copies: readonly Copy[], sumResistanc
   const ownRes = summarizeResistances(mine.filter(isRes)).elemental;
   const total = own.length + (ownRes > 0 ? 1 : 0);
   if (total === 0) return [];
-  const templates = new Set(own.map((l) => parseRoll(l).template));
+  const templates = new Set(lines.map((l) => parseRoll(l).template));
   return copies
     .filter((c) => c.mods.length > 0)
     .map((copy) => {
