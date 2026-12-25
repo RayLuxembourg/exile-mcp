@@ -187,6 +187,8 @@ interface CompStat {
   isRange?: boolean;
   fractured?: boolean;
   desecrated?: boolean;
+  /** Desecrated or crafted on this item, so a plain explicit filter would miss it. */
+  otherSource?: boolean;
   label: string;
 }
 
@@ -642,7 +644,7 @@ export function buildCompStats(
   lines: string[],
   weights: Map<string, number>,
   resolveCtx?: { category?: string; base_type?: string },
-  domainHints?: { fracturedKeys?: ReadonlySet<string>; desecratedKeys?: ReadonlySet<string>; keepFluff?: boolean },
+  domainHints?: { fracturedKeys?: ReadonlySet<string>; desecratedKeys?: ReadonlySet<string>; otherSourceKeys?: ReadonlySet<string>; keepFluff?: boolean },
 ): { pseudo: CompStat[]; mods: CompStat[]; omitted: CompKeyMod[] } {
   const uniqueLines = [...new Set(lines)];
   const flatLines = uniqueLines.filter((l) => !/\bper\b/i.test(l));
@@ -697,6 +699,7 @@ export function buildCompStats(
       const key = normalizeModKey(l);
       const isFractured = Boolean(domainHints?.fracturedKeys?.has(key));
       const isDesecrated = Boolean(domainHints?.desecratedKeys?.has(key));
+      const otherSource = Boolean(domainHints?.otherSourceKeys?.has(key));
       const nums = [...l.replace(/\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)/g, "").matchAll(/\d+(?:\.\d+)?/g)];
       // Trade2 filters "A to B ... Damage" by the average (A + B) / 2.
       if (nums.length === 2 && /\d\s+to\s+\d+(?:\.\d+)?\b.*\bDamage\b/i.test(l)) {
@@ -706,6 +709,7 @@ export function buildCompStats(
           label: l,
           base: avg,
           isRange: true,
+          ...(otherSource ? { otherSource } : {}),
           ...(isFractured ? { fractured: true } : {}),
           ...(isDesecrated ? { desecrated: true } : {}),
         };
@@ -714,6 +718,7 @@ export function buildCompStats(
         text: l,
         label: l,
         ...(nums.length === 1 ? { base: num(nums[0]![0]) } : {}),
+        ...(otherSource ? { otherSource } : {}),
         ...(isFractured ? { fractured: true } : {}),
         ...(isDesecrated ? { desecrated: true } : {}),
       };
@@ -847,7 +852,7 @@ function levelParams(
       ...(minCharmSlots != null ? { min_charm_slots: minCharmSlots } : {}),
       corrupted: Boolean(item.corrupted),
       fractured: Boolean(item.fractured),
-      stats: chosen.map((c) => ({
+      stats: [...chosen].sort((a, b) => Number(b.otherSource ?? false) - Number(a.otherSource ?? false)).map((c) => ({
         ...(c.id ? { id: c.id } : { text: c.text }),
         ...(c.base ? { min: minRoll(c, c.isRange ? lvl.rangeFactor : lvl.factor) } : {}),
         ...(c.fractured && !c.id ? { fractured: true } : {}),
@@ -1624,16 +1629,8 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     category: item.itemClass ?? undefined,
     base_type: item.baseType || undefined,
   };
-  const needDynamicStats =
-    !hasTrade2DynamicStats() &&
-    lines.some((l) => {
-      if (FLUFF_MOD_RE.test(l)) return false;
-      const effectiveCtx =
-        desecratedInfo?.desecratedKeys.has(normalizeModKey(l))
-          ? { ...statResolveCtx, domain: "desecrated" as const }
-          : statResolveCtx;
-      return resolveTrade2StatId(l, effectiveCtx) === null;
-    });
+  // The dictionary also says which modifiers can be desecrated or crafted, so rares always need it.
+  const needDynamicStats = !hasTrade2DynamicStats() && lines.some((l) => !FLUFF_MOD_RE.test(l));
 
   // Fetch Currency Exchange rates and dynamic Trade2 stats dictionary in parallel.
   const ratesPromise: Promise<ExchangeRates> = suppliedRates
@@ -1671,6 +1668,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
 
   const stats = buildCompStats(lines, weights, statResolveCtx, {
     fracturedKeys: fracturedModKeys,
+    otherSourceKeys: new Set([...item.desecrated, ...item.explicits.filter((l) => /\(crafted\)/i.test(l))].map(normalizeModKey)),
     keepFluff: isUnique,
     ...(desecratedInfo ? { desecratedKeys: desecratedInfo.desecratedKeys } : {}),
   });

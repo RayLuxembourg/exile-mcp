@@ -102,7 +102,7 @@ export interface Trade2SearchParams {
   max_waystone_drop?: number;
   stats?: Array<Trade2StatFilterInput | string | unknown> | Record<string, unknown> | string;
   any_stats?: Array<Trade2StatFilterInput | string | unknown> | string;
-  /** Also match `stats` rolled as desecrated or crafted modifiers, or listed under another id with the same wording. */
+  /** Also match the first two explicit `stats` when they were desecrated or crafted. */
   stats_from_any_source?: boolean;
   min_any_match?: number;
   weighted_stats?: Array<Trade2StatFilterInput | unknown> | Record<string, number>;
@@ -2174,18 +2174,13 @@ export function registerTrade2DynamicStats(entries: Array<{ id: string; text: st
   }
 }
 
-/** Trade2 marks same-wording stats of other item groups with a suffix: "Recover #% of maximum Mana on Kill (Jewel)". */
-const wordingKey = (text: string) => foldStatText(text.replace(/\s*\((?:Local|Global|Jewel|Jewellery|Armour|Weapons)\)\s*$/i, ""));
+/** Signed-out searches with more either/or groups than this are refused as "too complex". */
+const MAX_ANY_SOURCE_STATS = 2;
 
-/** Every id an item can carry for the modifier behind one explicit id. An explicit filter skips desecrated and crafted ones. */
-function sameModifierIds(id: string): string[] {
-  const own = DYNAMIC_STATS_BY_ID.get(id);
-  if (!own || !id.startsWith("explicit.") || id.includes("|")) return [id];
-  const wording = wordingKey(own.text);
-  const ids = [...DYNAMIC_STATS_BY_ID.values()]
-    .filter((e) => ["explicit", "desecrated", "crafted"].includes(e.domain) && !e.id.includes("|") && wordingKey(e.text) === wording)
-    .map((e) => e.id);
-  return [id, ...ids.filter((x) => x !== id)];
+/** An explicit filter skips desecrated and crafted copies of the same modifier, which have their own ids. */
+function anySourceIds(id: string): string[] {
+  if (!id.startsWith("explicit.")) return [id];
+  return [id, ...["desecrated", "crafted"].map((d) => id.replace("explicit.", `${d}.`)).filter((x) => DYNAMIC_STATS_BY_ID.has(x))];
 }
 
 /**
@@ -2335,7 +2330,15 @@ function applyStatDomainOverride(id: string, domain?: Trade2StatDomainOverride):
   return id;
 }
 
+/** Stats that Trade2 lists under a separate id for one item type, with the same wording. */
+const STAT_ID_BY_ITEM_TYPE: Record<string, Array<[RegExp, string]>> = {
+  "explicit.stat_2886964002": [[/wand/i, "explicit.stat_586295982"], [/focus|foci/i, "explicit.stat_3217704906"]],
+  "explicit.stat_1030153674": [[/jewel(?!l)/i, "explicit.stat_1604736568"]],
+};
+
 function pickEntryId(entry: Trade2StatDictionaryEntry, rawText: string, ctx?: StatResolveContext): string {
+  const own = STAT_ID_BY_ITEM_TYPE[entry.id]?.find(([type]) => type.test(ctx?.category ?? ""));
+  if (own) return own[1];
   if (entry.beltImplicitId && isBeltScope(ctx)) {
     return entry.beltImplicitId;
   }
@@ -3033,7 +3036,7 @@ export function buildTrade2SearchUrl(params: Trade2SearchParams, defaultLeague?:
     }
   }
   const anySourceFilters = params.stats_from_any_source
-    ? andStats.filters.map((filter) => ({ filter, ids: sameModifierIds(String(filter.id)) })).filter((x) => x.ids.length > 1)
+    ? andStats.filters.map((filter) => ({ filter, ids: anySourceIds(String(filter.id)) })).filter((x) => x.ids.length > 1).slice(0, MAX_ANY_SOURCE_STATS)
     : [];
   const combinedAndFilters = [...andStats.filters.filter((f) => !anySourceFilters.some((x) => x.filter === f)), ...extraAndFilters];
   if (combinedAndFilters.length) {

@@ -30,26 +30,32 @@ afterEach(() => {
 });
 
 describe("trade/url stat resolution & league handling", () => {
-  it("matches a modifier from any source and under every id with the same wording", () => {
-    registerTrade2DynamicStats([
-      { id: "explicit.stat_2250533757", text: "#% increased Movement Speed" },
-      { id: "desecrated.stat_2250533757", text: "#% increased Movement Speed" },
-      { id: "fractured.stat_2250533757", text: "#% increased Movement Speed" },
-      { id: "explicit.stat_1030153674", text: "Recover #% of maximum Mana on Kill" },
-      { id: "explicit.stat_1604736568", text: "Recover #% of maximum Mana on Kill (Jewel)" },
-    ]);
+  it("matches the first two explicit stats from any source, which is all a signed-out search accepts", () => {
+    registerTrade2DynamicStats(
+      ["2250533757", "4015621042", "3917489142"].flatMap((n) => ["explicit", "desecrated", "fractured"].map((d) => ({ id: `${d}.stat_${n}`, text: n }))),
+    );
     try {
-      const stats = [{ text: "35% increased Movement Speed", min: 31 }, { text: "Recover 1% of maximum Mana on Kill", min: 1 }];
+      const stats = ["2250533757", "4015621042", "3917489142"].map((n) => ({ id: `explicit.stat_${n}`, min: 5 }));
       const groups = (r: ReturnType<typeof buildTrade2SearchUrl>) =>
         (r.query as { query: { stats: Array<{ type: string; filters: Array<{ id: string }> }> } }).query.stats.map((g) => [g.type, ...g.filters.map((f) => f.id)]);
       expect(groups(buildTrade2SearchUrl({ stats, stats_from_any_source: true }))).toEqual([
+        ["and", "explicit.stat_3917489142"],
         ["count", "explicit.stat_2250533757", "desecrated.stat_2250533757"],
-        ["count", "explicit.stat_1030153674", "explicit.stat_1604736568"],
+        ["count", "explicit.stat_4015621042", "desecrated.stat_4015621042"],
       ]);
-      expect(groups(buildTrade2SearchUrl({ stats }))).toEqual([["and", "explicit.stat_2250533757", "explicit.stat_1030153674"]]);
+      expect(groups(buildTrade2SearchUrl({ stats }))).toEqual([["and", ...stats.map((s) => s.id)]]);
     } finally {
       clearTrade2DynamicStatsRegistry();
     }
+  });
+
+  it("uses the id of the item type when several share one wording", () => {
+    const id = (text: string, category: string) => resolveTrade2StatId(text, { category })?.id;
+    expect(id("61% more Spell Damage", "Wands")).toBe("explicit.stat_586295982");
+    expect(id("19% more Spell Damage", "Foci")).toBe("explicit.stat_3217704906");
+    expect(id("61% more Spell Damage", "Staves")).toBe("explicit.stat_2886964002");
+    expect(id("Recover 1% of maximum Mana on Kill", "Jewels")).toBe("explicit.stat_1604736568");
+    expect(id("Recover 1% of maximum Mana on Kill", "accessory.ring")).toBe("explicit.stat_1030153674");
   });
 
   it("resolves all 3 stat filters in the exact Vitalic Ring demo repro without dropping any", () => {
@@ -301,7 +307,7 @@ describe("trade/url stat resolution & league handling", () => {
     expect(promoted.unresolved_stats).toBeUndefined();
     expect(promoted.warnings).toBeUndefined();
     expect(promoted.resolved_stats?.map((s) => s.id)).toEqual([
-      "explicit.stat_2886964002",
+      "explicit.stat_586295982",
       "explicit.stat_2039822488",
       "explicit.stat_731781020",
       "explicit.stat_3033371881",
