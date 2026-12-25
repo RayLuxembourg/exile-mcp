@@ -135,6 +135,8 @@ export type CompPriceResult = Omit<
   priceIsFloor?: boolean;
   /** One or two listings that match this item more tightly than the floor comps do. */
   closestCopies?: { askingDiv: number[]; url: string };
+  /** Bracket from the nearest copies on sale, for items with no exact match. */
+  nearest?: NearestCopies;
   /** Mods of this item that the comps were not required to have. */
   unmatchedMods?: string[];
   /** Bare single-fractured base floor anchor in Divine Orbs (for clean 2-mod fractured bases when combo comps are thin). */
@@ -1097,41 +1099,94 @@ function buildCleanCraftingBaseCandidates(
 const PREMIUM_ROLL_SHARE = 0.8;
 const MIN_REFERENCE_COPIES = 4;
 
+const LOWER_IS_BETTER_RE = /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i;
+
+/** Splits a modifier line into its wording and its (average) number. */
+function parseRoll(line: string): { template: string; value: number } {
+  const key = normalizeModKey(line);
+  const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+  return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
+}
+
+interface UniqueKeyStats {
+  variants: CompStat[];
+  premium: CompStat[];
+  rolls: CompStat[];
+}
+
 /**
  * Finds what makes this copy of a unique worth more than the cheapest ones on sale.
  * `variants` are mods most cheap copies do not have (Morior Invictus rolls 3 from a pool);
- * `premium` are mods every copy has, where this roll beats nearly all of them (best first).
+ * `premium` are mods every copy has, where this roll beats nearly all of them (best first);
+ * `rolls` are all the mods every copy has, because one weaker number can be worth most of the price.
  * Returns null when too few reference copies carry mod text.
  */
 export function pickUniqueKeyStats(
   mods: CompStat[],
   referenceCopies: readonly (readonly string[])[],
-): { variants: CompStat[]; premium: CompStat[] } | null {
+): UniqueKeyStats | null {
   const copies = referenceCopies.filter((c) => c.length > 0);
   if (copies.length < MIN_REFERENCE_COPIES) return null;
-  const parse = (line: string) => {
-    const key = normalizeModKey(line);
-    const nums = [...key.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
-    return { template: key.replace(/\d+(?:\.\d+)?/g, "#"), value: nums.reduce((a, b) => a + b, 0) / (nums.length || 1) };
-  };
-  const parsed = copies.map((c) => new Map(c.map(parse).map((p) => [p.template, p.value])));
+  const parsed = copies.map((c) => new Map(c.map(parseRoll).map((p) => [p.template, p.value])));
   const variants: CompStat[] = [];
   const premium: Array<{ stat: CompStat; gain: number }> = [];
+  const rolls: CompStat[] = [];
   for (const stat of mods) {
     if (/\((?:implicit|enchant)\)/i.test(stat.label)) continue;
-    const mine = parse(stat.label);
+    const mine = parseRoll(stat.label);
     const values = parsed.map((c) => c.get(mine.template)).filter((v): v is number => v !== undefined);
     if (values.length < copies.length * PREMIUM_ROLL_SHARE) {
       variants.push(stat);
       continue;
     }
-    if (stat.base == null || /\bCost\b|Damage taken|reduced (?:maximum|Movement)/i.test(stat.label)) continue;
+    if (stat.base == null || LOWER_IS_BETTER_RE.test(stat.label)) continue;
+    rolls.push(stat);
     const beaten = values.filter((v) => v < mine.value).length / values.length;
     const sorted = [...values].sort((a, b) => a - b);
     const mid = quantile(sorted, 0.5);
     if (beaten >= PREMIUM_ROLL_SHARE && mid > 0) premium.push({ stat, gain: mine.value / mid });
   }
-  return { variants, premium: premium.sort((a, b) => b.gain - a.gain).map((p) => p.stat) };
+  return { variants, premium: premium.sort((a, b) => b.gain - a.gain).map((p) => p.stat), rolls };
+}
+
+export interface NearestCopies {
+  /** Typical ask of the closest copies that are worse than this item in at least one roll. */
+  sellAboveDiv: number | null;
+  /** Typical ask of copies at least as good in every roll. */
+  sellBelowDiv: number | null;
+  worseCount: number;
+  betterCount: number;
+}
+
+/** A copy counts as near when its rolls average at least this share of the item's. */
+const NEAR_COPY_SHARE = 0.75;
+const NEAREST_WORSE_COPIES = 5;
+
+/** Splits copies on sale into "at least as good" and "nearly as good", and reads the bracket between them. */
+export function bracketByNearestCopies(
+  lines: readonly string[],
+  copies: ReadonlyArray<{ mods: readonly string[]; div: number }>,
+): NearestCopies | null {
+  const mine = lines.map(parseRoll).filter((r) => r.value > 0 && !LOWER_IS_BETTER_RE.test(r.template));
+  if (mine.length === 0) return null;
+  const better: number[] = [];
+  const worse: Array<{ div: number; share: number }> = [];
+  for (const copy of copies) {
+    if (copy.mods.length === 0) continue;
+    const theirs = new Map(copy.mods.map(parseRoll).map((r) => [r.template, r.value]));
+    const ratios = mine.map((r) => (theirs.get(r.template) ?? 0) / r.value);
+    const share = ratios.reduce((sum, r) => sum + Math.min(1, r), 0) / ratios.length;
+    if (share === 1) better.push(copy.div);
+    else if (share >= NEAR_COPY_SHARE) worse.push({ div: copy.div, share });
+  }
+  const typical = (divs: number[]) => (divs.length > 0 ? quantile([...divs].sort((a, b) => a - b), 0.5) : null);
+  const nearestWorse = worse.sort((a, b) => b.share - a.share).slice(0, NEAREST_WORSE_COPIES);
+  const sellBelowDiv = typical(better);
+  let sellAboveDiv = typical(nearestWorse.map((w) => w.div));
+  // Asks can be out of order in a thin market; the better copies are then the ones to trust.
+  if (sellAboveDiv != null && sellBelowDiv != null && sellAboveDiv >= sellBelowDiv) sellAboveDiv = null;
+  if (sellAboveDiv == null && sellBelowDiv == null) return null;
+  return { sellAboveDiv, sellBelowDiv, worseCount: nearestWorse.length, betterCount: better.length };
 }
 
 function buildUniqueLevelCandidates(
@@ -1146,7 +1201,7 @@ function buildUniqueLevelCandidates(
   },
   headerMetrics: ParsedItemHeaderMetrics,
   league?: string,
-  picked?: { variants: CompStat[]; premium: CompStat[] } | null,
+  picked?: UniqueKeyStats | null,
 ): Array<{ params: Trade2LiveSearchParams; labels: string[] }> {
   const minSockets = (item.sockets ?? 0) > 0 ? item.sockets : undefined;
   const minQuality = (item.quality ?? 0) > 20 ? item.quality : undefined;
@@ -1189,17 +1244,20 @@ function buildUniqueLevelCandidates(
           ...extra,
           stats: chosen.map(({ c, factor }) => ({
             ...(c.id ? { id: c.id } : { text: c.text }),
-            ...(c.base && factor != null ? { min: minRoll(c, factor, 10) } : {}),
+            ...(c.base && factor != null ? { min: minRoll(c, factor, factor === 1 ? 100 : 10) } : {}),
             ...(c.desecrated && !c.id ? { desecrated: true } : {}),
           })),
         },
       });
     };
     const variants = (factor: number | null) => picked.variants.map((c) => ({ c, factor }));
-    push([...variants(0.9), ...picked.premium.slice(0, 3).map((c) => ({ c, factor: 0.95 }))], {
+    const headerFilters = {
       ...(minSpirit != null ? { min_spirit: minSpirit } : {}),
       ...(minCharmSlots != null ? { min_charm_slots: minCharmSlots } : {}),
-    });
+    };
+    // Copies at least as good in every number come first; looser levels only give a floor.
+    push([...variants(1), ...picked.rolls.map((c) => ({ c, factor: 1 }))], headerFilters);
+    push([...variants(0.9), ...picked.premium.slice(0, 3).map((c) => ({ c, factor: 0.95 }))], headerFilters);
     push([...variants(0.8), ...picked.premium.slice(0, 2).map((c) => ({ c, factor: 0.9 }))]);
     push(variants(null));
   } else if (keyStats.length > 0) {
@@ -1753,7 +1811,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     ).map((c) => ({ ...c, tag: "unique" as const }));
   let uniquePick: ReturnType<typeof pickUniqueKeyStats> = null;
   if (isUnique && stats.mods.length > 0) {
-    const reference = await searchLevel(uniqueCandidates({ variants: [], premium: [] })[0]!.params).catch(() => null);
+    const reference = await searchLevel(uniqueCandidates({ variants: [], premium: [], rolls: [] })[0]!.params).catch(() => null);
     uniquePick = reference ? pickUniqueKeyStats(stats.mods, reference.items.map((it) => it.explicits ?? [])) : null;
   }
 
@@ -2182,8 +2240,21 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   };
 
   // Never mark < MIN_USABLE (1-2 comps) or level-3 (1-mod 55% standard fallback) as live_verified.
+  // An exact-or-better match says what to stay below; slightly worse copies say what to stay above.
+  if (isUnique && best.level === 0 && uniquePick && levelCandidates[1]) {
+    await searchLevel(levelCandidates[1].params).catch(() => null);
+  }
+  const seenCopies = new Map<string, { mods: readonly string[]; div: number }>();
+  for (const entry of await Promise.all([...searched.values()].map((p) => p.catch(() => null)))) {
+    for (const it of entry?.items ?? []) {
+      const chaos = toChaos(it.price, conv);
+      if (chaos != null && it.explicits) seenCopies.set(`${it.account}|${chaos}|${it.explicits.join("|")}`, { mods: it.explicits, div: toDiv(chaos) });
+    }
+  }
+  const nearest = bracketByNearestCopies([...new Set([...item.explicits, ...item.desecrated, ...(item.fracturedMods ?? [])])], [...seenCopies.values()]);
+
   const isLooseOneModFallback = best.tag === "standard" && best.level >= 3;
-  const uniqueKeyLabels = new Set([...(uniquePick?.variants ?? []), ...(uniquePick?.premium.slice(0, 3) ?? [])].map((s) => s.label));
+  const uniqueKeyLabels = new Set([...(uniquePick?.variants ?? []), ...(uniquePick?.rolls ?? [])].map((s) => s.label));
   const unmatchedMods = [
     ...(best.tag === "unfractured_floor" ? ["fractured modifier"] : []),
     ...keyMods.filter((m) => m.omittedReason === "level_limit" && (!isUnique || uniqueKeyLabels.has(m.label))).map((m) => m.label),
@@ -2192,7 +2263,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
   const rawSum = summarizeCompPrices(best.chaos);
   if (rawSum.kept < MIN_USABLE || isLooseOneModFallback) {
     const droppedSockets = socketFilterDroppedNote(best);
-    return buildNoCompsResult({
+    const thin = buildNoCompsResult({
       status: "thin_market",
       reason: isLooseOneModFallback
         ? `only loose 1-mod fallback level ${best.level} matched (${rawSum.kept} listings)`
@@ -2206,6 +2277,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
       searchUrl: best.url,
       ...(droppedSockets ? { extraTips: [droppedSockets.tip], extraCaveat: droppedSockets.caveat } : {}),
     });
+    return nearest ? { ...thin, nearest } : thin;
   }
   const floorChaosMin = fracturedFloor?.chaos.q1 ?? null;
   const clampedMinChaos = floorChaosMin != null ? Math.max(rawSum.q1, floorChaosMin) : rawSum.q1;
@@ -2318,6 +2390,7 @@ export async function priceItemWithComps(input: CompPriceInput): Promise<CompPri
     confidence,
     keyMods,
     ...(priceIsFloor ? { priceIsFloor, unmatchedMods } : {}),
+    ...(nearest ? { nearest } : {}),
     ...(closest ? { closestCopies: { askingDiv: closest.divs, url: closest.url } } : {}),
     estimatedMinEx: toEx(sum.q1),
     estimatedMaxEx: toEx(sum.q3),

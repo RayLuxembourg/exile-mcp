@@ -7,7 +7,7 @@ import { createExileMcpMcpHandler } from "../mcp/server.js";
 import { conversionConsistent, loadRealQuestionPack, recordedTrade2Fetch, runRealQuestionEval } from "../eval/real.js";
 import { clearExchangeRateCache, ninjaExchangeRatesFromResponse } from "../trade/exchange.js";
 import { clearTrade2SearchCache, resetTrade2RateLimitState } from "../trade/search.js";
-import { buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
+import { bracketByNearestCopies, buildCompStats, clearCompPriceCache, pickUniqueKeyStats, priceItemWithComps, summarizeCompPrices } from "./compPricing.js";
 import {
   assessCleanCraftingBase,
   extractItemHeaderMetrics,
@@ -33,9 +33,9 @@ afterEach(() => {
 
 const makeSimpleFetch = (
   searchBodies: any[],
-  onSearch: (body: any, idx: number) => { total: number; listings: Array<{ amount: number; currency: string }> },
+  onSearch: (body: any, idx: number) => { total: number; listings: Array<{ amount: number; currency: string; mods?: string[] }> },
 ): typeof fetch => {
-  const listingsByQid = new Map<string, Array<{ amount: number; currency: string }>>();
+  const listingsByQid = new Map<string, Array<{ amount: number; currency: string; mods?: string[] }>>();
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/api/trade2/search/")) {
@@ -62,7 +62,7 @@ const makeSimpleFetch = (
             return {
               id,
               listing: { price: { amount: price.amount, currency: price.currency, type: "~price" }, indexed: "2026-01-01T00:00:00Z", account: { name: `acc_${k}` } },
-              item: { name: "Mock Comp", typeLine: "Mock Base", ilvl: 82, properties: [], explicitMods: [] },
+              item: { name: "Mock Comp", typeLine: "Mock Base", ilvl: 82, properties: [], explicitMods: price.mods ?? [] },
             };
           }),
         }),
@@ -2073,6 +2073,17 @@ describe("unique key stats from real listings (2026-12-25)", () => {
     expect(picked.variants).toEqual([]);
     expect(picked.premium[0]!.base).toBe(5.5);
     expect(picked.premium.map((p) => p.base)).not.toContain(50);
+    expect(picked.rolls.map((p) => p.base)).toEqual([5.5, 7.29, 17, 50]);
+  });
+
+  it("brackets an item between nearly-as-good copies and copies at least as good", () => {
+    const roll = (crit: number, dmg: number) => [`+${crit}% to Critical Hit Chance`, `+${dmg}% to Critical Damage Bonus`];
+    const near = [{ mods: roll(7.14, 13), div: 6 }, { mods: roll(6.91, 17), div: 7 }, { mods: roll(7.28, 17), div: 10 }];
+    const better = [{ mods: roll(7.46, 20), div: 10 }, { mods: roll(7.29, 17), div: 28 }, { mods: roll(7.78, 18), div: 30 }];
+    const far = [{ mods: ["+3% to Critical Hit Chance"], div: 1 }];
+    expect(bracketByNearestCopies(roll(7.29, 17), [...near, ...better, ...far])).toEqual({ sellAboveDiv: 7, sellBelowDiv: 28, worseCount: 3, betterCount: 3 });
+    expect(bracketByNearestCopies(roll(7.29, 17), near)).toMatchObject({ sellAboveDiv: 7, sellBelowDiv: null });
+    expect(bracketByNearestCopies(roll(7.29, 17), far)).toBeNull();
   });
 
   it("returns null when listings carry no mod text", () => {
@@ -2199,6 +2210,43 @@ Bonded: 10% increased Cooldown Recovery Rate (rune)
     });
     return { out, bodies, json: bodies.map((b) => JSON.stringify(b)) };
   };
+
+  it("prices Agnar from copies at least as good in every roll, not from ones slightly worse", async () => {
+    clearCompPriceCache();
+    clearTrade2SearchCache();
+    resetTrade2RateLimitState();
+    const cheapCopy = [
+      "Hits with this Weapon have 3 to 6 Added Cold Damage per Player Level",
+      "+6.02% to Critical Hit Chance",
+      "+13% to Critical Damage Bonus",
+      "Hits with this Weapon Penetrate 50% Cold Resistance against Frozen Enemies",
+      "60% increased Immobilisation Buildup",
+    ];
+    const bodies: any[] = [];
+    const mins = (body: any) => (body.query.stats ?? []).flatMap((g: any) => g.filters ?? []).map((f: any) => f.value?.min);
+    const asks = (amounts: number[]) => amounts.map((amount) => ({ amount, currency: "divine", mods: cheapCopy }));
+    let clock = 1_900_000_000_000;
+    const out = await priceItemWithComps({
+      item_text: ITEMS.agnar,
+      liveComps: true,
+      divine_in_exalted: 311,
+      chaos_per_divine: 24.7,
+      trade: {
+        ...trade(
+          makeSimpleFetch(bodies, (body) =>
+            mins(body).includes(7.29)
+              ? { total: 18, listings: asks([10, 12, 21, 30, 30, 30, 40, 40, 40, 50]) }
+              : { total: 105, listings: asks([6, 6, 7, 8, 10, 10, 10, 10]) },
+          ),
+        ),
+        nowImpl: () => (clock += 15_000),
+      },
+    });
+    expect(mins(bodies[1])).toEqual(expect.arrayContaining([7.29, 17]));
+    expect(out.estimatedMinDiv).toBeGreaterThan(20);
+    expect(out.estimatedMaxDiv).toBeLessThanOrEqual(40);
+    expect(out.priceIsFloor).toBeUndefined();
+  });
 
   it.each(Object.entries(ITEMS))("%s: searches by its own stats and never invents a price", async (_name, text) => {
     const { out, bodies } = await quiet(text);
