@@ -239,7 +239,9 @@ export function bracketByNearestCopies(lines: readonly string[], copies: readonl
   const typical = (divs: number[]) => (divs.length > 0 ? quantile([...divs].sort((a, b) => a - b), 0.5) : null);
   const nearestWorse = listings.filter((l) => l.kind === "close").sort((a, b) => b.similarity - a.similarity).slice(0, NEAREST_WORSE_COPIES);
   const sellBelowDiv = typical(better);
-  let sellAboveDiv = typical(nearestWorse.map((w) => w.div));
+  // One or two asks have no typical one: only the cheaper of them is sure.
+  const worse = nearestWorse.map((w) => w.div);
+  let sellAboveDiv = worse.length > 0 && worse.length < MIN_LEARN_LISTINGS ? Math.min(...worse) : typical(worse);
   // Asks can be out of order in a thin market; the better copies are then the ones to trust.
   if (sellAboveDiv != null && sellBelowDiv != null && sellAboveDiv >= sellBelowDiv) sellAboveDiv = null;
   if (sellAboveDiv == null && sellBelowDiv == null) return null;

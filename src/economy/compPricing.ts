@@ -319,9 +319,11 @@ const LEVELS = [
 const DEFENCE_ROLL_RE = /increased .*\b(?:Armour|Evasion|Energy Shield)\b|to (?:Armour|Evasion Rating|maximum Energy Shield)|\d energy shield$/i;
 const MIN_USABLE = 3;
 const CHEAPEST_N = 10;
-const READ_MORE = 30;
-/** Guesses that are usually further off than this are not shown as a price. */
-const MAX_FAIR_ERROR = 2;
+const READ_MORE = 20;
+/** The site lists the cheapest 100 of a search. Of a bigger crowd that is only the cheap end, so more of it teaches nothing. */
+const LISTED_AT_MOST = 100;
+/** A range this wide says nothing. */
+const MAX_RANGE = 5;
 /** Copies of a unique differ only in their rolls, and the market itself shows which of those matter. */
 const uniqueWeight = (mod: string) => (/^Rune Sockets:/.test(mod) ? 0 : 1);
 /** Disk cache namespace and TTL for a single relaxation level's comp search (latest-hit wins over the 5 min search cache). */
@@ -418,7 +420,7 @@ async function searchCompLevel(
       return cached;
     }
   }
-  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league, copiedItem: true, readMore: READ_MORE });
+  const res = await searchTrade2({ ...params, stats_from_any_source: true }, { ...trade, defaultLeague: league, copiedItem: true, readMore: READ_MORE, ...(params.sort === "price_desc" ? {} : { readMoreUpTo: LISTED_AT_MOST }) });
   const all: CompLevelCacheItem[] = res.items.map((it) => {
     const keyRolls = [
       ...new Set([
@@ -2390,10 +2392,11 @@ async function priceFromListings(input: CompPriceInput): Promise<CompPriceResult
     if (!isUnique) unlisted = estimateUnlisted(ownLines, copies, true, weightOf);
     fair = learnFairPrice(ownLines, copies, !isUnique, isUnique ? uniqueWeight : weightOf);
     const equals = comparison?.listings.filter((l) => l.kind === "as_good").map((l) => l.div) ?? [];
-    if (fair && fair.usualError <= MAX_FAIR_ERROR && equals.length < MIN_USABLE) {
+    if (fair && equals.length < MIN_USABLE) {
       const round = (n: number) => Number(Math.min(n, ...equals).toPrecision(2));
       unlisted = { lowDiv: round(fair.quickDiv), highDiv: round(fair.div), solid: true, stepUp: Math.round(fair.worth[0]!.factor * 10) / 10, learnedFrom: fair.learnedFrom };
     }
+    if (unlisted && unlisted.highDiv > unlisted.lowDiv * MAX_RANGE) unlisted = null;
     if (input.findUnderDiv) {
       // Dearest first: within a budget the best items sit just below it, not among the cheapest.
       const loosest = isUnique ? levelCandidates[0]! : (near[1] ?? near[0] ?? levelCandidates.at(-1)!);

@@ -331,6 +331,8 @@ export interface Trade2SearchOptions {
   copiedItem?: boolean;
   /** Also read this many further listings, spread over everything the search found. Reading is cheap next to searching. */
   readMore?: number;
+  /** Skip that when the search found more than this. Every request counts against the site's limits. */
+  readMoreUpTo?: number;
   defaultLeague?: string;
   userAgent?: string;
   fetchImpl?: typeof fetch;
@@ -3254,7 +3256,7 @@ export async function searchTrade2(
     const fetchOpts = { ...opts, queryId, fallbackUrl: tradeUrl, anonymous, userAgent, fetchImpl, sleepImpl, nowImpl, maxRetries, maxWaitMs };
     try {
       items = await fetchTrade2Items(batchIds, fetchOpts);
-      const rest = opts.readMore ? allIds.filter((id) => !batchIds.includes(id)) : [];
+      const rest = opts.readMore && total <= (opts.readMoreUpTo ?? Infinity) ? allIds.filter((id) => !batchIds.includes(id)) : [];
       // The first batch is enough to go on, so a refusal here costs nothing but detail.
       if (rest.length > 0) items = [...items, ...(await fetchTrade2Items(spreadIds(rest, opts.readMore!), fetchOpts).catch(() => []))];
     } catch (err) {

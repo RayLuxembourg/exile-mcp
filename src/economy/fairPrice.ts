@@ -44,6 +44,14 @@ const RIVAL = { gap: Math.log(1.25), fake: Math.log(3) };
 /** How alike two listings must be to say something about each other, in log price; and how much a lone one is doubted. */
 const ALIKE = { width: 0.12, doubt: 0.5 };
 
+/** Listings this much value away from the item, in best modifiers, count about a third as much as its equals. */
+const NEAR = 0.5;
+/** Guesses that are usually further off than this are no price. */
+const MAX_ERROR = 2;
+/** Nor is one this many times away from what the closest listings ask. */
+const MAX_GAP = 3;
+const MIN_CLOSE = 2;
+
 interface Fit {
   base: number;
   slopes: number[];
@@ -51,6 +59,12 @@ interface Fit {
 
 const predict = (fit: Fit, x: readonly number[]) => x.reduce((sum, v, i) => sum + v * fit.slopes[i]!, fit.base);
 const median = (n: readonly number[]) => quantile([...n].sort((a, b) => a - b), 0.5);
+
+function weightedMedian(points: ReadonlyArray<{ value: number; weight: number }>): number {
+  const sorted = [...points].sort((a, b) => a.value - b.value);
+  let left = sorted.reduce((sum, p) => sum + p.weight, 0) / 2;
+  return sorted.find((p) => (left -= p.weight) <= 0)?.value ?? 0;
+}
 
 /** Least squares on log prices. Slopes are never negative and lean towards `prior`, the more so the fewer listings differ in them. */
 function fitSlopes(xs: readonly (readonly number[])[], ys: readonly number[], near: readonly number[], prior: readonly number[], hold: number, start?: Fit): Fit {
@@ -102,7 +116,7 @@ function nudge(fit: Fit, x: readonly number[], xs: readonly (readonly number[])[
 
 /**
  * Learns from the asks of similar items what each of the item's modifiers is worth on today's market, and from that what
- * the item and every one of those listings should cost.
+ * the item and every one of those listings should cost. Null when the asks follow no pattern.
  */
 export function learnFairPrice(
   lines: readonly string[],
@@ -145,7 +159,7 @@ export function learnFairPrice(
   const general = [...kept.map((i) => weights[i]! / top), ...common.map((c) => c.weight), 1];
   const value = (x: readonly number[]) => x.reduce((sum, v, i) => sum + v * general[i]!, 0);
   const own = [...kept.map(() => 1), ...common.map(() => 0), 0];
-  const near = xs.map((x) => Math.exp(-Math.abs(value(x) - value(own)) / 2));
+  const near = xs.map((x) => Math.exp(-Math.abs(value(x) - value(own)) / NEAR));
 
   // First how steeply asks rise with overall value, then each modifier on its own around that.
   const steepness = fitSlopes(xs.map((x) => [value(x)]), ys, near, [USUAL_STEP], 1).slopes[0]!;
@@ -159,7 +173,9 @@ export function learnFairPrice(
   }
   const { fit, guesses } = best!;
   const log = nudge(fit, own, xs, ys);
-  const usualError = Math.exp(median(guesses.map((g, i) => Math.abs(g - ys[i]!))));
+  const usualError = Math.exp(weightedMedian(guesses.map((g, i) => ({ value: Math.abs(g - ys[i]!), weight: near[i]! }))));
+  const closest = ys.filter((_, i) => listings[i]!.kind !== "different");
+  if (usualError > MAX_ERROR || (closest.length >= MIN_CLOSE && Math.abs(median(closest) - log) > Math.log(MAX_GAP))) return null;
   const rivals = ys.flatMap((y, i) => {
     const gap = predict(fit, own) - predict(fit, xs[i]!);
     return Math.abs(gap) <= RIVAL.gap && y + gap >= log - RIVAL.fake ? [y + gap] : [];
