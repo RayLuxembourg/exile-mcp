@@ -225,7 +225,7 @@ function measure(lines: readonly string[], copies: readonly Copy[], sumResistanc
         similarity: Math.round(share * 1000) / 1000,
         kind: rolls.every((r) => r.state === "better" || r.state === "same") ? "as_good" as const : share >= NEAR_COPY_SHARE && !mainFarOff ? "close" as const : "different" as const,
         rolls,
-        extras: [...[...theirs].filter(([template]) => !mine.has(template)).map(([, r]) => r.line), ...(ownRes > 0 ? [] : copy.mods.filter(isRes))],
+        extras: [...[...theirs].filter(([template, r]) => !mine.has(template) && !isDefenceNumber(r.line)).map(([, r]) => r.line), ...(ownRes > 0 ? [] : copy.mods.filter(isRes))],
         indexed: copy.indexed ?? null,
         url: copy.url ?? null,
       };

@@ -15,7 +15,7 @@ description: Enforce authoritative Path of Exile 2 (1.0) mechanics, prevent PoE1
 
 Before stating any PoE2 mechanic, crafting rule, or glossary term from memory, verify it with `exile-mcp` tools and resources:
 - `poe2_explain_mechanic` / `poe2_search_knowledge` / `poe2_entity` (exact bundled bases, uniques, gems, and mod tiers)
-- `poe2_module` (discover/call/batch any of the 68 tools in core mode; pass `compact: true` for trimmed batch responses)
+- `poe2_module` (discover/call/batch any of the 69 tools in core mode; pass `compact: true` for trimmed batch responses)
 - `poe2_client_log` (read-only `Client.txt` session events: zone, level, deaths, whispers)
 - `poe2_craft_coach` (validated mid-craft coaching alongside `poe2_craft_next` EV/bailout)
 - `exile-mcp://mechanics/1.0`

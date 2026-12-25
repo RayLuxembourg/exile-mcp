@@ -2357,7 +2357,7 @@ function applyStatDomainOverride(id: string, domain?: Trade2StatDomainOverride):
 
 /** Stats that Trade2 lists under a separate id for one item type, with the same wording. */
 const STAT_ID_BY_ITEM_TYPE: Record<string, Array<[RegExp, string]>> = {
-  "explicit.stat_2886964002": [[/wand/i, "explicit.stat_586295982"], [/focus|foci/i, "explicit.stat_3217704906"]],
+  "explicit.stat_2886964002": [[/wand/i, "explicit.stat_586295982"], [/focus|foci|shield/i, "explicit.stat_3217704906"]],
   "explicit.stat_1030153674": [[/jewel(?!l)/i, "explicit.stat_1604736568"]],
 };
 

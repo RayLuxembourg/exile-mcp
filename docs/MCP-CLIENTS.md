@@ -217,7 +217,7 @@ Install `openclaw.plugin.json` and `skills/` into `.openclaw/plugins/exile-mcp/`
 npx -y exile-mcp init --openclaw
 ```
 
-The bundled `openclaw.plugin.json` manifest includes a validated `configSchema` for `defaultLeague` and `httpPort` so OpenClaw discovers all 68 PoE2 tools immediately.
+The bundled `openclaw.plugin.json` manifest includes a validated `configSchema` for `defaultLeague` and `httpPort` so OpenClaw discovers all 69 PoE2 tools immediately.
 
 ---
 
